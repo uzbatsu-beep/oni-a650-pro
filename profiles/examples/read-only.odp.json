@@ -1,0 +1,30 @@
+{
+  "$schema": "../schema/drive-profile-v1.schema.json",
+  "schema_version": "1.0",
+  "profile_id": "example.input-register-drive",
+  "profile_version": "1.0.0",
+  "device": {
+    "manufacturer": "Example",
+    "model": "Учебная модель",
+    "edition": "1",
+    "firmware": null,
+    "identity": "manual",
+    "probe": "speed"
+  },
+  "sources": ["Синтетическая карта для проверки переносимости, только офлайн."],
+  "groups": {"measured": "Измеряемые величины"},
+  "enums": {},
+  "parameters": {
+    "speed": {
+      "group": "measured", "name": "Скорость вала", "area": "input", "address": 17,
+      "type": "i32", "word_order": "low_high", "scale": 1, "unit": "rpm", "access": "read_only",
+      "min": -3000, "max": 3000, "default": null
+    }
+  },
+  "service_points": {},
+  "semantics": {"roles": {"output_speed": "speed"}, "states": {}},
+  "poll_plans": {"read_speed": {"schedule": "round_robin", "requests": [{"first": "speed", "words": 2}]}},
+  "transports": {"serial_rtu": {"methods": ["read_speed"], "default_method": "read_speed",
+                                "periods_ms": [500], "default_period_ms": 500}},
+  "persistence": {"kind": "none"}
+}
