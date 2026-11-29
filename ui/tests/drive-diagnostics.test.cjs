@@ -28,3 +28,24 @@ test('a reported fault remains identifiable when state or its catalog entry is m
   assert.equal(known.action, catalog[0].action);
   assert.match(describeFault(4, 99, catalog).label, /Err99/);
 });
+
+// Err18 references must agree with the A650M parameter catalog in both consumers.
+test('Err18 timeout is F15.03; F15.04 is response delay', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+  const csv = fs.readFileSync(path.join(__dirname, '../../src-tauri/data/errors.csv'), 'utf8');
+  const parameters = fs.readFileSync(path.join(__dirname, '../../src-tauri/data/parameters.csv'), 'utf8');
+  const catalog = JSON.parse(html.match(/const FAULT_CATALOG = (.*);/)[1]);
+  const err = catalog.find(e => e.code === 'Err18');
+  const row = csv.split(/\r?\n/).find(line => line.startsWith('Err18,'));
+  const help = html.match(/6\. Диагностика связи RS-485 и ошибки Err18[\s\S]*?<\/ul>/)[0];
+  for (const value of [err.action, err.notes, row]) {
+    assert.match(value, /F15\.03/);
+    assert.doesNotMatch(value, /F15\.04/);
+  }
+  assert.match(help, /F15\.03<\/b> \(Коммуникационный тайм-аут/);
+  assert.match(help, /F15\.04<\/b> задаёт задержку ответа/);
+  assert.match(parameters, /^F15\.03,F15,"Коммуникационный тайм-аут/m);
+  assert.match(parameters, /^F15\.04,F15,"Время задержки ответа/m);
+});
