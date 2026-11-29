@@ -1859,6 +1859,7 @@
     let monitorTimer = null;
     let preferredMethod = 'single';
     let monitorRetry = false;
+    let snapshotMonitorPaused = false;
     let lastScopeSampleMs = null;
     let preferredPeriod = String(singlePeriod);
     try {
@@ -1956,6 +1957,7 @@
       telemetryMode = mode;
       telemetryEpoch++;
       displayMonitorError(null);
+      snapshotMonitorPaused = false;
       monitorRetry = false;
       lastSnapshotAt = performance.now();
       resetMeasuredInterval();
@@ -2000,12 +2002,15 @@
           if (tel.snapshot_paused) {
             clearReadings();
             resetMeasuredInterval();
-            displayMonitorError('Мониторинг приостановлен: снимок параметров');
+            snapshotMonitorPaused = true;
+            monitorError.textContent = 'Мониторинг приостановлен: снимок параметров';
+            monitorError.hidden = false;
             monitorRetry = false;
             updateConnectionIndicators({ ...tel, ethernet_endpoint: session.ethernet_endpoint, ethernet_protocol: session.ethernet_protocol, port_name: session.port_name, baud_rate: session.baud_rate, frame_format: session.frame_format, slave_id: session.slave_id });
             recordScopeSample();
             return;
           }
+          if (snapshotMonitorPaused) { snapshotMonitorPaused = false; displayMonitorError(null); }
           monitorRetry = !tel.connected || (tel.last_error && !Number.isFinite(tel.scope_sample_ms));
           if (tel.last_error) displayMonitorError(tel.last_error);
           if (tel.connected && Number.isFinite(tel.output_freq_hz)) updateMeasuredInterval(tel.scope_sample_ms);

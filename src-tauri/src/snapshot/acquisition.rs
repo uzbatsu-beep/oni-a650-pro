@@ -44,6 +44,9 @@ impl JobManager {
         if inner.job.as_ref().is_some_and(|j| j.status.phase.active()) {
             return Err("Снимок уже выполняется".into());
         }
+        if name.len() > 256 || firmware.as_ref().is_some_and(|s| s.len() > 128) {
+            return Err("Имя снимка или версия прошивки слишком длинные".into());
+        }
         let id = inner.next_id.checked_add(1).filter(|v| *v <= 9_007_199_254_740_991)
             .ok_or("Исчерпаны идентификаторы снимков")?;
         let mut actor = drive.lock().map_err(|e| e.to_string())?;
@@ -217,6 +220,23 @@ mod tests {
         assert_eq!(actor.tx_count-before, status.total as u64);
         assert!(actor.guard.read_only);
         assert!(actor.require_snapshot_idle().is_ok());
+    }
+    #[test]
+    fn complete_catalog_simulator_has_614_requests() {
+        let (drive, session) = simulator();
+        let before = drive.lock().unwrap().tx_count;
+        let groups = drive.lock().unwrap().parameters.iter().map(|p| p.group.clone()).collect();
+        let manager = JobManager::default();
+        let id = manager.start(drive.clone(), session, "all".into(), groups, None).unwrap();
+        let status = wait(&manager, id);
+        assert_eq!(status.phase, Phase::Completed, "{:?}", status.error);
+        assert_eq!((status.total, status.attempted, status.succeeded, status.failed), (614, 614, 614, 0));
+        assert_eq!(drive.lock().unwrap().tx_count-before, 614);
+        let snap = Snapshot::from_json(&manager.result(id).unwrap()).unwrap();
+        assert_eq!(snap.rows().len(), 617);
+        for code in ["F00.00", "F00.19", "F00.24"] {
+            assert_eq!(snap.rows().iter().find(|r| r.code()==code).unwrap().reading(), &Reading::ExcludedSensitive);
+        }
     }
     #[test]
     fn actor_lease_blocks_writes_and_monitor_without_frames() {
