@@ -39,6 +39,12 @@ jobs:
             throw 'Release note must name the new Tauri preview version'
           }
           "tag=$tag" >> $env:GITHUB_OUTPUT
+      - name: Validate equipment profiles against the schema and preview catalog
+        working-directory: .
+        run: |
+          python -m pip install --disable-pip-version-check -r tools/profile-requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/profile_tests
       - name: Test Rust core
         run: cargo test --locked --no-default-features
       - uses: actions/setup-node@v4

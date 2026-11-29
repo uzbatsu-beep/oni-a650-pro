@@ -1,0 +1,980 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Drive device profile v1.0",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schema_version": {
+      "const": "1.0"
+    },
+    "profile_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+    },
+    "profile_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "device": {
+      "$ref": "#/$defs/model"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "groups": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minProperties": 1
+    },
+    "enums": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": {
+          "pattern": "^(0|[1-9][0-9]{0,4})$"
+        },
+        "additionalProperties": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minProperties": 1
+      }
+    },
+    "parameters": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/parameter"
+      },
+      "minProperties": 1
+    },
+    "service_points": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/service"
+      }
+    },
+    "semantics": {
+      "$ref": "#/$defs/semantics"
+    },
+    "poll_plans": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/pollPlan"
+      },
+      "minProperties": 1
+    },
+    "transports": {
+      "$ref": "#/$defs/transports"
+    },
+    "writes": {
+      "$ref": "#/$defs/writes"
+    },
+    "persistence": {
+      "$ref": "#/$defs/persistence"
+    }
+  },
+  "required": [
+    "schema_version",
+    "profile_id",
+    "profile_version",
+    "device",
+    "sources",
+    "groups",
+    "enums",
+    "parameters",
+    "service_points",
+    "semantics",
+    "poll_plans",
+    "transports",
+    "persistence"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "bound": {
+      "oneOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "parameter": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+            },
+            "sign": {
+              "enum": [
+                -1,
+                1
+              ]
+            },
+            "resolution": {
+              "enum": [
+                "fresh_value",
+                "unresolved"
+              ]
+            }
+          },
+          "required": [
+            "parameter",
+            "sign",
+            "resolution"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "parameter": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "area": {
+          "enum": [
+            "holding",
+            "input"
+          ]
+        },
+        "address": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "eeprom_address": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "type": {
+          "enum": [
+            "u16",
+            "i16",
+            "enum16",
+            "u32",
+            "i32"
+          ]
+        },
+        "word_order": {
+          "enum": [
+            "high_low",
+            "low_high"
+          ]
+        },
+        "scale": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "unit": {
+          "type": "string"
+        },
+        "access": {
+          "enum": [
+            "read_only",
+            "at_stop",
+            "during_run"
+          ]
+        },
+        "min": {
+          "$ref": "#/$defs/bound"
+        },
+        "max": {
+          "$ref": "#/$defs/bound"
+        },
+        "default": {
+          "oneOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "const": "variant"
+            }
+          ]
+        },
+        "choices": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1
+        },
+        "catalog_anomalies": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "default_outside_range",
+              "choice_outside_range"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "group",
+        "name",
+        "area",
+        "address",
+        "type",
+        "scale",
+        "unit",
+        "access",
+        "min",
+        "max",
+        "default"
+      ],
+      "additionalProperties": false
+    },
+    "service": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "area": {
+          "enum": [
+            "holding",
+            "input"
+          ]
+        },
+        "address": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "access": {
+          "enum": [
+            "read",
+            "command",
+            "setpoint",
+            "persist"
+          ]
+        },
+        "type": {
+          "enum": [
+            "u16",
+            "i16",
+            "bits16"
+          ]
+        },
+        "scale": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "unit": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "area",
+        "address",
+        "access",
+        "type",
+        "scale",
+        "unit"
+      ],
+      "additionalProperties": false
+    },
+    "request": {
+      "type": "object",
+      "properties": {
+        "first": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+        },
+        "words": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 125
+        }
+      },
+      "required": [
+        "first",
+        "words"
+      ],
+      "additionalProperties": false
+    },
+    "pollPlan": {
+      "type": "object",
+      "properties": {
+        "schedule": {
+          "enum": [
+            "round_robin",
+            "each_cycle"
+          ]
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/request"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "background": {
+          "type": "object",
+          "properties": {
+            "period_ms": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "period_ms",
+            "points"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schedule",
+        "requests"
+      ],
+      "additionalProperties": false
+    },
+    "transport": {
+      "type": "object",
+      "properties": {
+        "methods": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "default_method": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+        },
+        "periods_ms": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "default_period_ms": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "methods",
+        "default_method",
+        "periods_ms",
+        "default_period_ms"
+      ],
+      "additionalProperties": false
+    },
+    "condition": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+        },
+        "also_check": {
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+            },
+            "raw_equals": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "recheck_state": {
+              "const": true
+            }
+          },
+          "required": [
+            "point",
+            "raw_equals",
+            "recheck_state"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "command": {
+      "type": "object",
+      "properties": {
+        "point": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+        },
+        "raw": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "point",
+        "raw",
+        "states"
+      ],
+      "additionalProperties": false
+    },
+    "setpoint": {
+      "type": "object",
+      "properties": {
+        "point": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+        },
+        "raw_min": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "raw_max": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "point",
+        "raw_min",
+        "raw_max",
+        "states"
+      ],
+      "additionalProperties": false
+    },
+    "writes": {
+      "type": "object",
+      "properties": {
+        "state_point": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+        },
+        "parameter_states": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/condition"
+          },
+          "uniqueItems": true
+        },
+        "blocked_parameters": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          },
+          "uniqueItems": true
+        },
+        "commands": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/command"
+          }
+        },
+        "setpoints": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/setpoint"
+          }
+        }
+      },
+      "required": [
+        "state_point",
+        "parameter_states",
+        "blocked_parameters",
+        "commands",
+        "setpoints"
+      ],
+      "additionalProperties": false
+    },
+    "persistence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "mirror_fc06"
+            },
+            "scope": {
+              "const": "selected_parameters"
+            },
+            "exclude": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              },
+              "uniqueItems": true
+            },
+            "verify": {
+              "const": "fresh_ram_then_fc06_echo"
+            },
+            "on_unknown": {
+              "const": "stop_no_retry"
+            }
+          },
+          "required": [
+            "kind",
+            "scope",
+            "exclude",
+            "verify",
+            "on_unknown"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "direct_fc06"
+            },
+            "scope": {
+              "const": "one_parameter"
+            },
+            "verify": {
+              "const": "fresh_readback"
+            },
+            "on_unknown": {
+              "const": "stop_no_retry"
+            }
+          },
+          "required": [
+            "kind",
+            "scope",
+            "verify",
+            "on_unknown"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "commit_fc06"
+            },
+            "scope": {
+              "const": "whole_device"
+            },
+            "point": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+            },
+            "raw": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "states": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "verify": {
+              "type": "object",
+              "properties": {
+                "busy": {
+                  "type": "object",
+                  "properties": {
+                    "point": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+                    },
+                    "mask": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "expected": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 65535
+                    }
+                  },
+                  "required": [
+                    "point",
+                    "mask",
+                    "expected"
+                  ],
+                  "additionalProperties": false
+                },
+                "complete": {
+                  "type": "object",
+                  "properties": {
+                    "point": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+                    },
+                    "mask": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "expected": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 65535
+                    }
+                  },
+                  "required": [
+                    "point",
+                    "mask",
+                    "expected"
+                  ],
+                  "additionalProperties": false
+                },
+                "timeout_ms": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "interval_ms": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "busy",
+                "complete",
+                "timeout_ms",
+                "interval_ms"
+              ],
+              "additionalProperties": false
+            },
+            "on_unknown": {
+              "const": "stop_no_retry"
+            }
+          },
+          "required": [
+            "kind",
+            "scope",
+            "point",
+            "raw",
+            "states",
+            "verify",
+            "on_unknown"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "model": {
+      "type": "object",
+      "properties": {
+        "manufacturer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "edition": {
+          "type": "string",
+          "minLength": 1
+        },
+        "firmware": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identity": {
+          "oneOf": [
+            {
+              "const": "manual"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "all_of": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "point": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+                      },
+                      "mask": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535
+                      },
+                      "expected": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 65535
+                      }
+                    },
+                    "required": [
+                      "point",
+                      "mask",
+                      "expected"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "all_of"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "probe": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+        }
+      },
+      "required": [
+        "manufacturer",
+        "model",
+        "edition",
+        "firmware",
+        "identity",
+        "probe"
+      ],
+      "additionalProperties": false
+    },
+    "semantics": {
+      "type": "object",
+      "properties": {
+        "roles": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          }
+        },
+        "states": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "raw": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "raw",
+              "label"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "direction": {
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+            },
+            "bit": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "forward": {
+              "enum": [
+                0,
+                1
+              ]
+            }
+          },
+          "required": [
+            "point",
+            "bit",
+            "forward"
+          ],
+          "additionalProperties": false
+        },
+        "fault": {
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+            },
+            "clear_value": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "fault_state": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+            }
+          },
+          "required": [
+            "point",
+            "clear_value",
+            "fault_state"
+          ],
+          "additionalProperties": false
+        },
+        "frequency_representation": {
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+            },
+            "selector": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+            },
+            "signed_when": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "absolute_when": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            }
+          },
+          "required": [
+            "point",
+            "selector",
+            "signed_when",
+            "absolute_when"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "roles",
+        "states"
+      ],
+      "additionalProperties": false
+    },
+    "transports": {
+      "type": "object",
+      "properties": {
+        "modbus_tcp": {
+          "$ref": "#/$defs/transport"
+        },
+        "rtu_over_tcp": {
+          "$ref": "#/$defs/transport"
+        },
+        "serial_rtu": {
+          "$ref": "#/$defs/transport"
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "minProperties": 1
+    }
+  }
+}
