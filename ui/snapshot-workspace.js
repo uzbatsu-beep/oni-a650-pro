@@ -120,7 +120,7 @@
       await this.dialog(async()=>{const file=await this.invoke('snapshot_open_file',{format:kind,directory:this.directory||null});
         if(file){await this.add(kind,file.content,file.path,false);this.remember(file.path);this.notice('Открыт '+file.path);}});
     }
-    async save(id){this.native();const item=this.items.get(id);if(!item||item.kind!=='snapshot')return;
+    async save(id){this.native();if(this.busy)return;const item=this.items.get(id);if(!item||item.kind!=='snapshot')return;
       await this.dialog(async()=>{const path=await this.invoke('snapshot_save_file',{content:item.content,directory:this.directory||null});
         if(path){if(item.jobId!==null)await this.invoke('snapshot_release',{jobId:item.jobId});item.path=path;item.dirty=false;this.remember(path);this.renderFiles();this.refreshSources();this.notice('Сохранено '+path);}});
     }
@@ -170,7 +170,7 @@
       const counts=all.reduce((m,r)=>(m[r.status]=(m[r.status]||0)+1,m),{});
       this.$('snapCounts').textContent=this.report?'Всего '+all.length+' · совпадают '+(counts.equal||0)+' · различия '+(counts.changed||0)+' · нет данных '+(['missing_a','missing_b','missing_both'].reduce((n,k)=>n+(counts[k]||0),0))+' · несовместимо '+(counts.incompatible||0)+' · неприменимо '+(counts.not_applicable||0)+' · показано '+rows.length:'Выполните сравнение.';
       const format=(v,u)=>v.value===null?(v.raw===null?'—':'RAW '+v.raw)+' · '+v.quality:
-        Number(v.value).toLocaleString('ru',{maximumFractionDigits:8})+(u?' '+u:'')+(v.label?' · '+v.label:'')+' · RAW '+v.raw+' · '+v.quality;
+        Number(v.value).toLocaleString('ru',{maximumFractionDigits:8})+(u&&!v.label?' '+u:'')+(v.label?' · '+v.label:'')+' · RAW '+v.raw+' · '+v.quality;
       for(const r of rows){const tr=document.createElement('tr');tr.style.borderTop='1px solid var(--border)';
         for(const value of [r.code+' · '+r.name,format(r.a,r.unit),format(r.b,r.unit),r.delta===null?'—':Number(r.delta).toLocaleString('ru',{maximumFractionDigits:8}),STATUS[r.status],r.access+' · '+TRANSFER[r.transfer]]){
           const td=document.createElement('td');td.className='p-2 text-left';td.textContent=value;tr.append(td);}

@@ -11,3 +11,5 @@ Current branch feat/a650m-02cd-snapshot-comparison.
 - 02.E: Windows artifact manual acceptance PS-01–27 and SA-01–20, actual RS485, MBAP, RTU-over-TCP if available; two nominal sizes if available. Mark NOT RUN where necessary. Keep old preview.8 release unchanged until approval.
 
 Follow-up: native unsaved retention (up to 24), idempotent retain/release, pending job recovery, close-request guard and native warning; IPC errors do not abandon known job. UI restores same-session simulated readings and shows gap; verify physical and simulator in Windows. Existing status polling remains 250ms. All unsaved results are memory-only until explicit Save; force kill/power loss not protected. Verify full Windows CI on latest commit. 
+
+CI fix: initial run 46294243748, head e69c2da8, Rust E0308 in comparison.rs:69 (str::replace second argument must be &str). Fixed decimal normalization with replace(',', "."). Additional hardening: bound imported header strings, prevent saving before retention completes, include source IDs/time/origin/ratings in CSV. No acceptance claimed; verify latest head's own Windows run.

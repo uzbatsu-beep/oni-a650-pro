@@ -66,7 +66,7 @@ fn integer_word(p:&ParameterRecord,n:i32)->Option<u16> {
     }
 }
 fn default_word(p:&ParameterRecord)->Option<u16> {
-    let value=p.default_value.trim().replace(',','.').parse::<f64>().ok()?;
+    let value=p.default_value.trim().replace(',',".").parse::<f64>().ok()?;
     let scale=p.scale.parse::<f64>().ok()?;
     if !value.is_finite() || !scale.is_finite() || scale<=0.0 {return None;}
     // An explicitly contradictory numeric default is not a reference value.
@@ -207,7 +207,9 @@ pub fn report_csv(report:&Report,codes:Option<BTreeSet<String>>)->Result<String>
     let mut out=csv::WriterBuilder::new().delimiter(b';').from_writer(Vec::new());
     let mut write=|row:Vec<String>|out.write_record(row).map_err(|e|invalid(e.to_string()));
     write(["code","name","group","pdu","access","transfer","unit","status","a_raw","a_value","a_enum","a_quality",
-        "b_raw","b_value","b_enum","b_quality","delta_a_b","source_a","source_b","power_match","voltage_match","current_match","physical_sources","rating_warning"]
+        "b_raw","b_value","b_enum","b_quality","delta_a_b","source_a","source_b","snapshot_id_a","snapshot_id_b",
+        "started_a","started_b","ended_a","ended_b","origin_a","origin_b","power_kw_a","power_kw_b","voltage_v_a","voltage_v_b","current_a_a","current_a_b",
+        "power_match","voltage_match","current_match","physical_sources","rating_warning"]
         .iter().map(|s|s.to_string()).collect())?;
     for r in &report.rows {
         if codes.as_ref().is_some_and(|c|!c.contains(&r.code)){continue;}
@@ -216,6 +218,11 @@ pub fn report_csv(report:&Report,codes:Option<BTreeSet<String>>)->Result<String>
             text(r.a.raw),text(r.a.value),safe_text(r.a.label.as_deref().unwrap_or("")),r.a.quality.clone(),
             text(r.b.raw),text(r.b.value),safe_text(r.b.label.as_deref().unwrap_or("")),r.b.quality.clone(),text(r.delta),
             safe_text(&format!("{}: {}",report.a.kind,report.a.name)),safe_text(&format!("{}: {}",report.b.kind,report.b.name)),
+            safe_text(report.a.snapshot_id.as_deref().unwrap_or("")),safe_text(report.b.snapshot_id.as_deref().unwrap_or("")),
+            safe_text(report.a.started_at.as_deref().unwrap_or("")),safe_text(report.b.started_at.as_deref().unwrap_or("")),
+            safe_text(report.a.ended_at.as_deref().unwrap_or("")),safe_text(report.b.ended_at.as_deref().unwrap_or("")),
+            report.a.origin.map(|v|format!("{v:?}")).unwrap_or_default(),report.b.origin.map(|v|format!("{v:?}")).unwrap_or_default(),
+            text(report.a.ratings[0]),text(report.b.ratings[0]),text(report.a.ratings[1]),text(report.b.ratings[1]),text(report.a.ratings[2]),text(report.b.ratings[2]),
             format!("{:?}",report.power),format!("{:?}",report.voltage),format!("{:?}",report.current),report.physical_sources.to_string(),report.requires_warning.to_string()])?;
     }
     drop(write);

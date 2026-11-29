@@ -203,7 +203,9 @@ impl Snapshot {
     fn validate(&self) -> Result<()> {
         if self.schema_version != "1.0" || self.model != "A650M" || self.catalog_revision != "3"
             || self.catalog_sha256 != catalog_hash() || self.snapshot_id.trim().is_empty()
-            || self.name.trim().is_empty() || self.app_version.trim().is_empty()
+            || self.name.trim().is_empty() || self.name.len()>256 || self.snapshot_id.len()>128
+            || self.firmware.as_ref().is_some_and(|s|s.len()>128) || self.app_version.trim().is_empty() || self.app_version.len()>128
+            || self.connection.endpoint.len()>1024
             || self.started_at > self.ended_at || self.connection.endpoint.trim().is_empty()
             || !(1..=247).contains(&self.connection.unit_id)
             || self.connection.session_id == 0
