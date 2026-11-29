@@ -69,8 +69,16 @@ fn mbap_exception_continues_then_invalid_header_stops_without_retry() {
         mbap_request(&mut s,2,0x0014); mbap_reply(&mut s,2,&[1,3,2,0,150]);
         mbap_request(&mut s,3,0x0015); mbap_reply(&mut s,3,&[1,0x83,2]);
         mbap_request(&mut s,4,0x0016); mbap_reply(&mut s,4,&[1,3,2,1,64]);
-        mbap_request(&mut s,5,0x0F08); mbap_reply(&mut s,99,&[1,3,2,0,0]);
-        assert_eq!(s.read(&mut [0u8;1]).unwrap(),0);
+        mbap_request(&mut s,5,0x0F08);
+        // Send the malformed header and its body in one write. The client rejects
+        // the header without consuming the body, so Windows may report TCP RST
+        // instead of EOF when it drops the socket. Neither permits a retry.
+        s.write_all(&[0,99,0,0,0,5,1,3,2,0,0]).unwrap();
+        match s.read(&mut [0u8;1]) {
+            Ok(0) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {},
+            other => panic!("Expected EOF or connection reset, without retry bytes: {other:?}"),
+        }
     });
     let (drive, session)=connected(port,EthernetProtocol::ModbusTcp,1000);
     let manager=JobManager::default();
