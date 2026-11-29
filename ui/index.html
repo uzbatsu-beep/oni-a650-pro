@@ -342,6 +342,9 @@
           <span>⚙️ 2. Параметры (F00–H00)</span>
           <span class="text-[10px] mono opacity-75">617</span>
         </button>
+        <button type="button" data-tab="tab-snapshots" class="nav-tab-btn nav-item">
+          <span>▤ Снимки и сравнение</span><span class="text-[10px] mono opacity-75">FC03</span>
+        </button>
         <button type="button" data-tab="tab-terminals" class="nav-tab-btn nav-item">
           <span>🔌 3. Клеммник и Связь</span>
           <span class="text-[10px] mono opacity-75">SVG</span>
@@ -649,6 +652,68 @@
       </section>
 
       <!-- ВКЛАДКА 3: КЛЕММНИК, ДЖАМПЕРЫ, СХЕМЫ И НАСТРОЙКА ПОРТА -->
+      <section id="tab-snapshots" class="tab-panel hidden space-y-4">
+        <div class="pro-card p-4 space-y-3">
+          <h3 class="text-sm font-bold">Снимки и сравнение · A650M</h3>
+          <p class="text-xs pro-text-muted">Только чтение. Сравнение не изменяет уставки и не отправляет FC06.</p>
+          <div class="flex flex-wrap gap-2" id="snapshotTabs">
+            <button data-snap-tab="capture" class="pro-btn-primary px-3 py-2 text-xs" type="button">Создание</button>
+            <button data-snap-tab="files" class="pro-btn-outline px-3 py-2 text-xs" type="button">Снимки</button>
+            <button data-snap-tab="compare" class="pro-btn-outline px-3 py-2 text-xs" type="button">Сравнение</button>
+          </div>
+          <div id="snapNotice" role="status" aria-live="polite" class="text-xs pro-text-muted"></div>
+          <div data-snap-panel="capture" class="space-y-3">
+            <label class="block text-xs">Наименование <input id="snapName" class="pro-input w-full" maxlength="128" value="Снимок A650M"></label>
+            <label class="block text-xs">Прошивка (необязательно) <input id="snapFirmware" class="pro-input w-full" maxlength="64"></label>
+            <div class="flex flex-wrap gap-2">
+              <button id="snapAll" type="button" class="pro-btn-outline px-3 py-1.5 text-xs">Все группы</button>
+              <button id="snapSettings" type="button" class="pro-btn-outline px-3 py-1.5 text-xs">Только настройки</button>
+              <button id="snapNone" type="button" class="pro-btn-outline px-3 py-1.5 text-xs">Снять выбор</button>
+            </div>
+            <div id="snapGroups" class="flex flex-wrap gap-3 text-xs"></div>
+            <p id="snapPlan" class="text-xs pro-text-muted"></p>
+            <div class="flex flex-wrap gap-2">
+              <button id="snapStart" type="button" class="pro-btn-primary px-4 py-2 text-xs">Получить снимок</button>
+              <button id="snapCancel" type="button" class="pro-btn-outline px-4 py-2 text-xs" disabled>Отменить чтение</button>
+            </div>
+            <progress id="snapProgress" max="1" value="0" class="w-full"></progress>
+            <p id="snapStatus" class="text-xs mono" aria-live="polite">Ожидание</p>
+            <p class="text-xs pro-text-muted">Паспортные регистры обязательны. Пароли исключены. На время чтения мониторинг приостанавливается, разрешение записи отзывается.</p>
+          </div>
+          <div data-snap-panel="files" class="hidden space-y-3">
+            <div class="flex flex-wrap gap-2">
+              <button id="snapOpen" type="button" class="pro-btn-outline px-3 py-2 text-xs">Открыть .odsnap.json…</button>
+              <button id="snapOpenOds" type="button" class="pro-btn-outline px-3 py-2 text-xs">Открыть ODS для сравнения…</button>
+            </div>
+            <div id="snapFiles" class="space-y-2"></div>
+          </div>
+          <div data-snap-panel="compare" class="hidden space-y-3">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <label class="text-xs">Источник A <select id="snapSourceA" class="pro-input w-full"></select></label>
+              <label class="text-xs">Источник B <select id="snapSourceB" class="pro-input w-full"></select></label>
+            </div>
+            <div class="flex flex-wrap gap-3 items-center text-xs">
+              <label><input type="checkbox" id="snapMeasurements"> U00/U01</label>
+              <label><input type="checkbox" id="snapReadOnly" checked> Read Only</label>
+              <button id="snapCompare" type="button" class="pro-btn-primary px-3 py-2">Сравнить</button>
+            </div>
+            <div id="snapCompatibility" class="text-xs space-y-1" role="status"></div>
+            <div class="flex flex-wrap gap-2 items-center">
+              <input id="snapSearch" class="pro-input flex-1 text-xs" placeholder="Код или наименование" aria-label="Поиск параметра">
+              <select id="snapGroupFilter" class="pro-input text-xs" aria-label="Группа"></select>
+              <select id="snapFilter" class="pro-input text-xs" aria-label="Статус"><option value="all">Все</option><option value="changed" selected>Различия</option><option value="equal">Совпадают</option><option value="missing">Нет данных</option><option value="incompatible">Несовместимы</option><option value="not_applicable">Неприменимо</option></select>
+            </div>
+            <p id="snapCounts" class="text-xs mono"></p>
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs"><thead><tr><th>Код / параметр</th><th>A · значение / RAW</th><th>B · значение / RAW</th><th>Δ A−B</th><th>Статус</th><th>Доступ / перенос</th></tr></thead><tbody id="snapRows"></tbody></table>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button id="snapExportAll" type="button" class="pro-btn-outline px-3 py-2 text-xs" disabled>CSV всего отчёта…</button>
+              <button id="snapExportFiltered" type="button" class="pro-btn-outline px-3 py-2 text-xs" disabled>CSV видимых строк…</button>
+            </div>
+          </div>
+        </div>
+      </section>
       <section id="tab-terminals" class="tab-panel hidden space-y-4">
         <div class="housing-choices text-xs" role="group" aria-label="Габарит клеммника">
           <button type="button" class="pro-btn-outline" data-housing="compact" aria-pressed="false">1,5–2,2 кВт · Компактный клеммник</button>
@@ -1124,6 +1189,7 @@
   <script src="drive-diagnostics.js"></script>
   <script src="drive-session.js"></script>
   <script src="snapshot-job.js"></script>
+  <script src="snapshot-workspace.js"></script>
   <script src="eeprom.js"></script>
   <script src="scope-math.js"></script>
   <script src="wizard-profile.js"></script>
@@ -1458,6 +1524,7 @@
     const PAGE_TITLES = {
       'tab-dashboard': 'Панель мониторинга (U00) и Управление',
       'tab-params': 'Конфигурация параметров (F00–H00) и Аудит .ods',
+      'tab-snapshots': 'Снимки параметров и сравнение',
       'tab-terminals': 'Интерактивный клеммник, Джамперы V/mA и Связь RS-485',
       'tab-wizards': 'Мастера быстрой пусконаладки: ПИД (F13) и Насосный каскад (H00)',
       'tab-diagnostics': 'Диагностика, Справочник ошибок (Err01..Err40) и Лог Modbus RTU',
@@ -1749,7 +1816,7 @@
     function syncDriveControls() {
       const selector = '#safetyToggleBtn,#btnWriteFreq,#btnCmdFwd,#btnCmdRev,#btnCmdDecelStop,#btnCmdCoastStop,' +
         '#btnCmdResetFault,#btnBannerResetFault,#btnReadGroupFromDrive,[data-read-param],[data-write-param]';
-      document.querySelectorAll(selector).forEach(el => { el.disabled = !driveSession.active; });
+      document.querySelectorAll(selector).forEach(el => { el.disabled = !driveSession.active || Boolean(window.snapshotWorkspace?.busy); });
     }
 
     async function changeDrive(command, args = {}) {
@@ -1979,7 +2046,7 @@
     }
 
     async function stepSimulation() {
-      if (telemetryMode === 'waiting') return;
+      if (telemetryMode === 'waiting' || window.snapshotWorkspace?.busy) return;
       let appendSample = true;
       if (telemetryMode === 'rs485') {
         if (polling) {
@@ -2939,6 +3006,18 @@
     });
 
     window.addEventListener('load', () => {
+      window.snapshotWorkspace = new SnapshotWorkspace({
+        invoke: TAURI_INVOKE, active: () => driveSession.active, catalog: PARAM_CATALOG,
+        batchActive: () => Boolean(batchRead),
+        onBusy: busy => {
+          if (busy) {
+            telemetryEpoch++; state.allowWrite = false; eepromControl.dismiss(); syncSafetyUi();
+            clearReadings(); resetMeasuredInterval(); recordScopeSample();
+          }
+          syncDriveControls();
+        },
+        notify: (message, type) => showToast(message, type)
+      });
       syncSafetyUi();
       renderTerminalSvg();
       renderWiringMacro('2wire');

@@ -16,6 +16,7 @@ mod gui_app {
     use a650_core::ods::{parse_studio_profile, serialize_studio_profile, StudioProfile};
     use std::sync::{Arc, Mutex};
     use a650_core::snapshot::acquisition::{JobManager, JobStatus};
+    use a650_core::snapshot::{Snapshot, comparison::{self, Input, Report, SourceInfo}};
     use std::collections::BTreeSet;
 
     #[tauri::command]
@@ -222,6 +223,49 @@ mod gui_app {
         jobs.result(job_id)
     }
 
+    #[tauri::command]
+    pub fn snapshot_info(content:String)->Result<SourceInfo,String>{
+        comparison::snapshot_info(&content).map_err(|e|e.to_string())
+    }
+    #[tauri::command]
+    pub fn snapshot_compare(a:Input,b:Input,include_measurements:bool)->Result<Report,String>{
+        comparison::compare(a,b,include_measurements).map_err(|e|e.to_string())
+    }
+    #[tauri::command]
+    pub async fn snapshot_open_file(window:tauri::Window,format:String,directory:Option<String>)->Result<Option<serde_json::Value>,String>{
+        #[cfg(windows)]{
+            let owner=window.hwnd().map_err(|e|e.to_string())?.0 as isize;
+            tauri::async_runtime::spawn_blocking(move ||{
+                let Some(file)=crate::file_dialog::open(owner,&format,directory.as_deref())? else {return Ok(None)};
+                if format=="snapshot"{Snapshot::from_json(&file.content).map_err(|e|e.to_string())?;}
+                else {parse_studio_profile(&file.content,Some("ПЧ ONI A650M")).map_err(|e|e.to_string())?;}
+                serde_json::to_value(file).map(Some).map_err(|e|e.to_string())
+            }).await.map_err(|e|e.to_string())?
+        }
+        #[cfg(not(windows))]{let _=(window,format,directory);Err("Требуется Windows".into())}
+    }
+    #[tauri::command]
+    pub async fn snapshot_save_file(window:tauri::Window,content:String,directory:Option<String>)->Result<Option<String>,String>{
+        let content=Snapshot::from_json(&content).and_then(|s|s.to_json()).map_err(|e|e.to_string())?;
+        #[cfg(windows)]{
+            let owner=window.hwnd().map_err(|e|e.to_string())?.0 as isize;
+            tauri::async_runtime::spawn_blocking(move ||crate::file_dialog::save_in(owner,"snapshot",&content,directory.as_deref()))
+                .await.map_err(|e|e.to_string())?
+        }
+        #[cfg(not(windows))]{let _=(window,content,directory);Err("Требуется Windows".into())}
+    }
+    #[tauri::command]
+    pub async fn snapshot_export_comparison(window:tauri::Window,a:Input,b:Input,include_measurements:bool,
+        codes:Option<BTreeSet<String>>,directory:Option<String>)->Result<Option<String>,String>{
+        let report=comparison::compare(a,b,include_measurements).map_err(|e|e.to_string())?;
+        let csv=comparison::report_csv(&report,codes).map_err(|e|e.to_string())?;
+        #[cfg(windows)]{
+            let owner=window.hwnd().map_err(|e|e.to_string())?.0 as isize;
+            tauri::async_runtime::spawn_blocking(move ||crate::file_dialog::save_in(owner,"comparison_csv",&csv,directory.as_deref()))
+                .await.map_err(|e|e.to_string())?
+        }
+        #[cfg(not(windows))]{let _=(window,csv,directory);Err("Требуется Windows".into())}
+    }
     pub fn run() {
         tauri::Builder::default()
             .manage(SharedDriveState(Arc::new(Mutex::new(DriveSession::default()))))
@@ -241,6 +285,7 @@ mod gui_app {
                 persist_eeprom_parameter,
                 read_registers_fc03,
                 snapshot_start, snapshot_status, snapshot_cancel, snapshot_result,
+                snapshot_info, snapshot_compare, snapshot_open_file, snapshot_save_file, snapshot_export_comparison,
                 calc_parameter_addresses,
                 save_export_file,
                 import_ods_text,

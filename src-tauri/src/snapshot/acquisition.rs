@@ -83,7 +83,7 @@ impl JobManager {
         let spawn = std::thread::Builder::new().name(format!("snapshot-{id}")).spawn(move || {
             let started = Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                manager.acquire(&worker_drive, session_id, id, builder, targets, &cancel, started)
+                manager.acquire(&worker_drive, session_id, id, builder, targets, &cancel, started, |_| {})
             })).unwrap_or_else(|_| Err("Snapshot worker panic".into()));
             // Release only this lease; never alter a replacement session.
             if let Ok(mut actor) = worker_drive.lock() { actor.end_snapshot(session_id, id); }
@@ -120,7 +120,8 @@ impl JobManager {
     }
     fn acquire(&self, drive: &Mutex<DriveSession>, session: u64, id: u64,
         mut builder: SnapshotBuilder, targets: Vec<(String, u16)>, cancel: &AtomicBool,
-        started: Instant) -> Result<(Completion, String), String> {
+        started: Instant, mut after_transaction: impl FnMut(usize)) -> Result<(Completion, String), String> {
+        let mut attempted=0;
         let mut completion = Completion::Completed;
         for (code, address) in targets {
             self.update(id, |s| { s.current_code = Some(code.clone()); })?;
@@ -155,6 +156,8 @@ impl JobManager {
                 if ok { s.succeeded += 1; } else { s.failed += 1; }
                 s.elapsed_ms = started.elapsed().as_millis() as u64;
             })?;
+            attempted+=1;
+            after_transaction(attempted);
             if completion != Completion::Completed { break; }
             std::thread::yield_now();
         }
@@ -254,6 +257,28 @@ mod tests {
         assert!(actor.require_snapshot_idle().is_err());
         actor.end_snapshot(session, 7);
         assert!(actor.require_snapshot_idle().is_ok());
+    }
+    #[test]
+    fn deterministic_session_change_between_transactions_preserves_partial() {
+        let (drive,session)=simulator();
+        let manager=JobManager::default();let id=1;
+        let builder=SnapshotBuilder::new("test".into(),"test".into(),None,Connection{
+            origin:Origin::Simulator,transport:Transport::Simulator,endpoint:"sim".into(),unit_id:1,session_id:session},
+            ["F15".into()].into_iter().collect(),Utc::now()).unwrap();
+        let targets=builder.targets().map(|(c,a)|(c.to_owned(),a)).collect::<Vec<_>>();
+        drive.lock().unwrap().begin_snapshot(session,id).unwrap();
+        let cancel=Arc::new(AtomicBool::new(false));
+        manager.inner.lock().unwrap().job=Some(Job{status:JobStatus{job_id:id,session_id:session,phase:Phase::Acquiring,
+            total:targets.len(),attempted:0,succeeded:0,failed:0,current_code:None,elapsed_ms:0,completion:None,error:None},
+            cancel:cancel.clone(),result:None});
+        let before=drive.lock().unwrap().tx_count;
+        let (completion,json)=manager.acquire(&drive,session,id,builder,targets,&cancel,Instant::now(),|n|{
+            if n==1 {drive.lock().unwrap().disconnect();}
+        }).unwrap();
+        assert_eq!(completion,Completion::SessionChanged);
+        assert_eq!(drive.lock().unwrap().tx_count,before+1);
+        let s=Snapshot::from_json(&json).unwrap();assert_eq!(s.completion(),Completion::SessionChanged);
+        assert_eq!(s.rows().iter().filter(|r|matches!(r.reading(),Reading::Ok{..})).count(),1);
     }
     #[test]
     fn stale_job_and_session_are_rejected() {
