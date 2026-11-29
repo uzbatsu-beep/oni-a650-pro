@@ -13,7 +13,8 @@ use serialport::{ClearBuffer, DataBits, Parity, SerialPort, SerialPortType, Stop
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use crate::snapshot::ReadFailure;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -47,6 +48,7 @@ pub struct ConnectionStatusDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DriveTelemetryDto {
+    pub snapshot_paused: bool,
     /// Monotonic time of a fresh U00.00 reply received in this monitor call.
     pub scope_sample_ms: Option<u64>,
     pub connected: bool,
@@ -118,13 +120,40 @@ pub enum MonitorReadMode {
     Block7,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{detail}")]
+struct LinkError {
+    kind: ReadFailure,
+    detail: String,
+}
+impl LinkError {
+    fn io(error: std::io::Error) -> Self {
+        let kind = if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
+            ReadFailure::Timeout
+        } else { ReadFailure::TransportError };
+        Self { kind, detail: error.to_string() }
+    }
+    fn invalid(detail: String) -> Self { Self { kind: ReadFailure::InvalidResponse, detail } }
+    fn context(mut self, prefix: &str) -> Self { self.detail = format!("{prefix}: {}", self.detail); self }
+}
+#[derive(Debug, thiserror::Error)]
+#[error("{detail}")]
+pub struct TypedReadError {
+    pub failure: ReadFailure,
+    pub exception: Option<u8>,
+    pub detail: String,
+}
+impl TypedReadError {
+    fn new(failure: ReadFailure, detail: String) -> Self { Self { failure, exception: None, detail } }
+}
+
 enum DriveLink {
     Serial(Box<dyn SerialPort>),
     Ethernet(TcpStream, EthernetProtocol),
 }
 
 impl DriveLink {
-    fn exchange(&mut self, request: &[u8], tail: usize, timeout: Duration) -> Result<Vec<u8>, String> {
+    fn exchange(&mut self, request: &[u8], tail: usize, timeout: Duration) -> Result<Vec<u8>, LinkError> {
         match self {
             Self::Serial(port) => {
                 let _ = port.clear(ClearBuffer::Input);
@@ -136,26 +165,26 @@ impl DriveLink {
     }
 }
 
-fn exchange_rtu<T: Read + Write + ?Sized>(stream: &mut T, request: &[u8], tail: usize, timeout: Duration) -> Result<Vec<u8>, String> {
-    stream.write_all(request).and_then(|_| stream.flush()).map_err(|e| e.to_string())?;
+fn exchange_rtu<T: Read + Write + ?Sized>(stream: &mut T, request: &[u8], tail: usize, timeout: Duration) -> Result<Vec<u8>, LinkError> {
+    stream.write_all(request).and_then(|_| stream.flush()).map_err(LinkError::io)?;
     read_modbus_rtu_response(stream, tail, timeout)
 }
 
-fn exchange_modbus_tcp(stream: &mut TcpStream, request: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
-    stream.write_all(request).map_err(|e| e.to_string())?;
+fn exchange_modbus_tcp(stream: &mut TcpStream, request: &[u8], timeout: Duration) -> Result<Vec<u8>, LinkError> {
+    stream.write_all(request).map_err(LinkError::io)?;
     let deadline = Instant::now() + timeout;
     let mut header = [0; 6];
-    read_bytes_with_deadline(stream, &mut header, deadline).map_err(|e| format!("Modbus TCP, заголовок MBAP: {e}"))?;
+    read_bytes_with_deadline(stream, &mut header, deadline).map_err(|e| LinkError::io(e).context("Modbus TCP, заголовок MBAP"))?;
     if header[..2] != request[..2] || header[2..4] != [0, 0] {
-        return Err(format!("Некорректный MBAP (Transaction ID / Protocol ID): {}", format_hex(&header)));
+        return Err(LinkError::invalid(format!("Некорректный MBAP (Transaction ID / Protocol ID): {}", format_hex(&header))));
     }
     // Length includes Unit ID and at most 253 PDU bytes. TCP may fragment the reply.
     let length = usize::from(u16::from_be_bytes([header[4], header[5]]));
-    if !(2..=254).contains(&length) { return Err(format!("Некорректная длина MBAP: {length}")); }
+    if !(2..=254).contains(&length) { return Err(LinkError::invalid(format!("Некорректная длина MBAP: {length}"))); }
     let mut frame = header.to_vec();
     frame.resize(header.len() + length, 0);
     read_bytes_with_deadline(stream, &mut frame[header.len()..], deadline)
-        .map_err(|e| format!("Modbus TCP, тело ответа: {e}"))?;
+        .map_err(|e| LinkError::io(e).context("Modbus TCP, тело ответа"))?;
     Ok(frame)
 }
 
@@ -175,6 +204,7 @@ pub struct EepromPreview {
 
 pub struct DriveSession {
     pending_eeprom: BTreeMap<String, EepromItem>,
+    snapshot_job: Option<u64>,
     session_id: u64,
     next_transaction_id: u16,
     ethernet_protocol: EthernetProtocol,
@@ -270,6 +300,7 @@ impl Default for DriveSession {
             measured: HashMap::new(),
             guard,
             pending_eeprom: BTreeMap::new(),
+            snapshot_job: None,
             sim_regs,
             audit_log: Vec::new(),
             parameters,
@@ -333,10 +364,10 @@ fn read_modbus_rtu_response<R: Read + ?Sized>(
     port: &mut R,
     expected_tail_after_header: usize,
     timeout: Duration,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, LinkError> {
     let deadline = Instant::now() + timeout;
     let mut hdr = [0u8; 3];
-    read_bytes_with_deadline(port, &mut hdr, deadline).map_err(|e| e.to_string())?;
+    read_bytes_with_deadline(port, &mut hdr, deadline).map_err(LinkError::io)?;
 
     // If highest bit of function code is set (0x83, 0x86), this is a 5-byte Modbus exception frame
     let tail_len = if (hdr[1] & 0x80) != 0 {
@@ -346,7 +377,7 @@ fn read_modbus_rtu_response<R: Read + ?Sized>(
     };
 
     let mut tail = vec![0u8; tail_len];
-    read_bytes_with_deadline(port, &mut tail, deadline).map_err(|e| e.to_string())?;
+    read_bytes_with_deadline(port, &mut tail, deadline).map_err(LinkError::io)?;
 
     let mut full = Vec::with_capacity(3 + tail_len);
     full.extend_from_slice(&hdr);
@@ -364,6 +395,7 @@ impl DriveSession {
 
     fn reset_measurements(&mut self) {
         self.session_id += 1;
+        self.snapshot_job = None;
         self.pending_eeprom.clear();
         // Connection changes always revoke the operator's write unlock.
         self.guard.read_only = true;
@@ -379,7 +411,33 @@ impl DriveSession {
         self.monitor_sample_ttl = Duration::from_secs(5);
     }
 
+    pub fn begin_snapshot(&mut self, session_id: u64, job: u64) -> Result<(), String> {
+        self.require_session(session_id)?;
+        self.require_snapshot_idle()?;
+        if !self.simulated && !self.connected { return Err("ПЧ не подключён".into()); }
+        self.snapshot_job = Some(job);
+        // The user must explicitly unlock again after a snapshot.
+        self.guard.read_only = true;
+        self.pending_eeprom.clear();
+        self.measured.clear();
+        Ok(())
+    }
+    pub fn require_snapshot_idle(&self) -> Result<(), String> {
+        if self.snapshot_job.is_some() { Err("Выполняется снимок параметров".into()) } else { Ok(()) }
+    }
+    pub fn snapshot_owned(&self, session_id: u64, job: u64) -> bool {
+        self.session_id == session_id && self.snapshot_job == Some(job)
+    }
+    pub fn end_snapshot(&mut self, session_id: u64, job: u64) {
+        if self.snapshot_owned(session_id, job) {
+            self.snapshot_job = None;
+            self.measured.clear();
+            self.poll_step_idx = 0;
+            self.last_monitor_diagnostics = None;
+        }
+    }
     fn sample(&self, address: u16) -> Option<u16> {
+        if self.snapshot_job.is_some() { return None; }
         if self.simulated {
             return self.sim_regs.get(&address).copied();
         }
@@ -609,6 +667,7 @@ impl DriveSession {
         value: u16,
         _stop_only_code: Option<&str>, // Legacy UI hint is never trusted.
     ) -> Result<RegisterExchangeResultDto, String> {
+        self.require_snapshot_idle()?;
         self.authorize_ram_write(address, value)?;
         let result = self.exchange_fc06(address, value)?;
         if let Some(item) = self.parameters.iter().filter(|p| persistent_setting(p)).find_map(|p| {
@@ -630,6 +689,7 @@ impl DriveSession {
     }
 
     pub fn stage_eeprom_parameter(&mut self, code: &str) -> Result<EepromItem, String> {
+        self.require_snapshot_idle()?;
         if !self.simulated && !self.connected { return Err("Подключите ПЧ.".into()); }
         let index = self.parameters.iter().position(|p| p.param_id == code && persistent_setting(p))
             .ok_or("Для этого параметра сохранение EEPROM недоступно.")?;
@@ -645,6 +705,7 @@ impl DriveSession {
 
     /// Only a value previewed in this session can reach a catalog-derived EEPROM address.
     pub fn persist_eeprom_parameter(&mut self, code: &str, expected_raw: u16) -> Result<RegisterExchangeResultDto, String> {
+        self.require_snapshot_idle()?;
         let item = self.pending_eeprom.get(code).cloned().ok_or("Сначала прочитайте параметр в список сохранения.")?;
         if item.raw != expected_raw { return Err("Предпросмотр устарел. Обновите список.".into()); }
         self.guard.check_address(self.slave_id, item.ram).map_err(|e| e.to_string())?;
@@ -871,8 +932,12 @@ impl DriveSession {
         address: u16,
         count: u16,
     ) -> Result<RegisterExchangeResultDto, String> {
+        self.read_registers_typed(address, count).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn read_registers_typed(&mut self, address: u16, count: u16) -> Result<RegisterExchangeResultDto, TypedReadError> {
         let req = ReadRegistersRequest::new(self.slave_id, address, count)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| TypedReadError::new(ReadFailure::InvalidResponse, e.to_string()))?;
         let tx_bytes = self.wire_request(req.to_bytes());
         let tx_hex = format_hex(&tx_bytes);
         self.tx_count += 1;
@@ -910,13 +975,13 @@ impl DriveSession {
                 self.measured.clear();
                 self.guard.read_only = true;
                 self.last_error = Some(e.clone());
-                return Err(e);
+                return Err(TypedReadError::new(ReadFailure::TransportError, e));
             }
             self.enforce_interframe_guard();
             let timeout = Duration::from_millis(self.timeout_ms.max(200));
             let expected_tail = (count as usize) * 2 + 2;
 
-            let io_res = self.link.as_mut().ok_or("Транспорт не подключён")?
+            let io_res = self.link.as_mut().ok_or_else(|| TypedReadError::new(ReadFailure::TransportError, "Транспорт не подключён".into()))?
                 .exchange(&tx_bytes, expected_tail, timeout);
 
             self.last_bus_io = Some(Instant::now());
@@ -935,7 +1000,7 @@ impl DriveSession {
                         self.slave_id, address, count, self.port_name, e
                     );
                     self.last_error = Some(msg.clone());
-                    return Err(msg);
+                    return Err(TypedReadError::new(e.kind, msg));
                 }
             };
 
@@ -945,7 +1010,11 @@ impl DriveSession {
                 self.err_count += 1;
                 let msg = format!("FC03 0x{address:04X}, регистров {count}: {e} (RX: {rx_hex})");
                 self.last_error = Some(msg.clone());
-                msg
+                let (failure, exception) = match e {
+                    ModbusError::DriveException { code, .. } => (ReadFailure::ModbusException, Some(code)),
+                    _ => (ReadFailure::InvalidResponse, None),
+                };
+                TypedReadError { failure, exception, detail: msg }
             })?;
             self.rx_count += 1;
             self.last_error = None;
@@ -1001,7 +1070,7 @@ impl DriveSession {
     }
 
     pub fn poll_monitor_mode(&mut self, requested: MonitorReadMode, period_ms: u64) -> Result<DriveTelemetryDto, String> {
-        if self.simulated {
+        if self.snapshot_job.is_some() || self.simulated {
             return Ok(self.telemetry_snapshot());
         }
 
@@ -1066,6 +1135,7 @@ impl DriveSession {
         let dc_bus_volt = self.sample(0x3006);
 
         DriveTelemetryDto {
+            snapshot_paused: self.snapshot_job.is_some(),
             scope_sample_ms: None,
             connected: self.connected,
             simulated: self.simulated,
@@ -1143,7 +1213,7 @@ impl DriveSession {
     }
 }
 
-pub struct SharedDriveState(pub Mutex<DriveSession>);
+pub struct SharedDriveState(pub Arc<Mutex<DriveSession>>);
 
 pub fn enumerate_ports() -> Vec<SerialPortInfoDto> {
     match serialport::available_ports() {

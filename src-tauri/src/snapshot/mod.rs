@@ -1,4 +1,5 @@
-//! Read-only A650M snapshot foundation. No transport or write API.
+//! Read-only A650M snapshot model.
+pub mod acquisition;
 use crate::catalog::{load_embedded_parameters, ParameterRecord, PARAMETERS_CSV};
 use crate::safety::persistent_setting;
 use chrono::{DateTime, Utc};
@@ -67,6 +68,7 @@ pub enum ReadFailure { Timeout, ModbusException, TransportError, InvalidResponse
 pub enum Reading {
     Ok { raw: u16, decoded: i32, value: f64, received_at: DateTime<Utc>, rtt_ms: u64 },
     Failed { failure: ReadFailure, exception: Option<u8>, detail: String, at: DateTime<Utc> },
+    RawOnly { raw: u16, received_at: DateTime<Utc>, rtt_ms: u64 },
     NotSelected,
     NotRead,
     Cancelled,
@@ -135,6 +137,7 @@ impl RatingComparison {
 
 fn planned(p: &ParameterRecord, groups: &BTreeSet<String>) -> bool {
     groups.contains(&p.group) || RATINGS.contains(&p.param_id.as_str())
+        || (groups.contains("U00") && p.param_id == "F15.08")
 }
 fn initial(p: &ParameterRecord, groups: &BTreeSet<String>) -> Reading {
     if SENSITIVE.contains(&p.param_id.as_str()) { Reading::ExcludedSensitive }
@@ -143,6 +146,14 @@ fn initial(p: &ParameterRecord, groups: &BTreeSet<String>) -> Reading {
 }
 
 impl Snapshot {
+    /// F15.08: 0 = signed, 1 = absolute. Unknown must not imply signed.
+    fn frequency_mode(&self) -> Option<u16> {
+        self.parameters.iter().find(|r| r.code == "F15.08").and_then(|r| match &r.reading {
+            Reading::Ok { raw: 0, .. } => Some(0),
+            Reading::Ok { raw: 1, .. } => Some(1),
+            _ => None,
+        })
+    }
     pub fn rows(&self) -> &[Row] { &self.parameters }
     pub fn completion(&self) -> Completion { self.completion }
     pub fn transfer_class(&self, code: &str) -> Result<TransferClass> {
@@ -151,7 +162,9 @@ impl Snapshot {
     }
     pub fn to_json(&self) -> Result<String> {
         self.validate()?;
-        serde_json::to_string_pretty(self).map_err(|e| invalid(e.to_string()))
+        let text = serde_json::to_string_pretty(self).map_err(|e| invalid(e.to_string()))?;
+        if text.len() > MAX_BYTES { return Err(invalid("file exceeds 2 MiB")); }
+        Ok(text)
     }
     pub fn from_json(text: &str) -> Result<Self> {
         if text.len() > MAX_BYTES { return Err(invalid("file exceeds 2 MiB")); }
@@ -210,12 +223,20 @@ impl Snapshot {
                 Reading::NotSelected if row.reading != Reading::NotSelected => return Err(invalid("unselected parameter")),
                 Reading::NotRead => match &row.reading {
                     Reading::Ok { raw, decoded, value, received_at, .. } => {
-                        let (n, v) = decode(p, *raw)?;
+                        let (n, v) = if row.code == "U00.00" {
+                            match self.frequency_mode() {
+                                Some(0) => decode(p, *raw)?,
+                                Some(1) => (i32::from(*raw), f64::from(*raw) / 100.0),
+                                _ => return Err(invalid("frequency mode unknown")),
+                            }
+                        } else { decode(p, *raw)? };
                         if n != *decoded || !value.is_finite() || (*value-v).abs() > 1e-9
                             || *received_at < self.started_at || *received_at > self.ended_at {
                             return Err(invalid(format!("reading {}", row.code)));
                         }
                     }
+                    Reading::RawOnly { received_at, .. } if row.code == "U00.00" && self.frequency_mode().is_none()
+                        && *received_at >= self.started_at && *received_at <= self.ended_at => {},
                     Reading::Failed { failure, exception, at, .. } => {
                         if (*failure == ReadFailure::ModbusException) != exception.is_some()
                             || exception == &Some(0) || *at < self.started_at || *at > self.ended_at {
@@ -267,8 +288,15 @@ impl SnapshotBuilder {
     }
     pub fn record_word(&mut self, session: u64, code: &str, raw: u16,
         at: DateTime<Utc>, rtt_ms: u64) -> Result<()> {
-        let (decoded, value) = decode(self.catalog.get(code).ok_or_else(|| invalid("unknown parameter"))?, raw)?;
-        self.pending(session, code, at)?.reading = Reading::Ok { raw, decoded, value, received_at: at, rtt_ms };
+        let p = self.catalog.get(code).ok_or_else(|| invalid("unknown parameter"))?;
+        let reading = if code == "U00.00" {
+            match self.snapshot.frequency_mode() {
+                Some(0) => { let (decoded, value) = decode(p, raw)?; Reading::Ok { raw, decoded, value, received_at: at, rtt_ms } },
+                Some(1) => Reading::Ok { raw, decoded: i32::from(raw), value: f64::from(raw)/100.0, received_at: at, rtt_ms },
+                _ => Reading::RawOnly { raw, received_at: at, rtt_ms },
+            }
+        } else { let (decoded, value) = decode(p, raw)?; Reading::Ok { raw, decoded, value, received_at: at, rtt_ms } };
+        self.pending(session, code, at)?.reading = reading;
         Ok(())
     }
     pub fn record_failure(&mut self, session: u64, code: &str, failure: ReadFailure,
@@ -322,6 +350,7 @@ mod tests {
     #[test]
     fn zero_signed_failure_and_roundtrip() {
         let mut b = start(&["U00", "F15"], Origin::Physical);
+        b.record_word(1, "F15.08", 0, Utc::now(), 1).unwrap();
         b.record_word(1, "U00.00", 0xEC78, Utc::now(), 2).unwrap();
         b.record_word(1, "F15.03", 0, Utc::now(), 3).unwrap();
         b.record_failure(1, "F15.04", ReadFailure::ModbusException, Some(2), "test".into(), Utc::now()).unwrap();

@@ -1123,6 +1123,7 @@
   </dialog>
   <script src="drive-diagnostics.js"></script>
   <script src="drive-session.js"></script>
+  <script src="snapshot-job.js"></script>
   <script src="eeprom.js"></script>
   <script src="scope-math.js"></script>
   <script src="wizard-profile.js"></script>
@@ -1858,6 +1859,7 @@
     let monitorTimer = null;
     let preferredMethod = 'single';
     let monitorRetry = false;
+    let snapshotMonitorPaused = false;
     let lastScopeSampleMs = null;
     let preferredPeriod = String(singlePeriod);
     try {
@@ -1955,6 +1957,7 @@
       telemetryMode = mode;
       telemetryEpoch++;
       displayMonitorError(null);
+      snapshotMonitorPaused = false;
       monitorRetry = false;
       lastSnapshotAt = performance.now();
       resetMeasuredInterval();
@@ -1996,6 +1999,18 @@
             return;
           }
           lastSnapshotAt = performance.now();
+          if (tel.snapshot_paused) {
+            clearReadings();
+            resetMeasuredInterval();
+            snapshotMonitorPaused = true;
+            monitorError.textContent = 'Мониторинг приостановлен: снимок параметров';
+            monitorError.hidden = false;
+            monitorRetry = false;
+            updateConnectionIndicators({ ...tel, ethernet_endpoint: session.ethernet_endpoint, ethernet_protocol: session.ethernet_protocol, port_name: session.port_name, baud_rate: session.baud_rate, frame_format: session.frame_format, slave_id: session.slave_id });
+            recordScopeSample();
+            return;
+          }
+          if (snapshotMonitorPaused) { snapshotMonitorPaused = false; displayMonitorError(null); }
           monitorRetry = !tel.connected || (tel.last_error && !Number.isFinite(tel.scope_sample_ms));
           if (tel.last_error) displayMonitorError(tel.last_error);
           if (tel.connected && Number.isFinite(tel.output_freq_hz)) updateMeasuredInterval(tel.scope_sample_ms);
