@@ -1,0 +1,309 @@
+{
+  "registry_version": 1,
+  "as_of": "2026-11-29",
+  "purpose": "Research inventory only; not a runtime registry or a write authorization",
+  "baseline": {
+    "manufacturer": "ONI",
+    "model": "A650M",
+    "edition": "3",
+    "profile_id": "oni.a650m.r3",
+    "profile_path": "profiles/oni-a650m-r3.odp.json",
+    "profile_version": "1.0.0",
+    "released_app": "v0.2.0-preview.8",
+    "runtime_status": "legacy_embedded_only",
+    "profile_runtime_status": "offline_validated",
+    "firmware": null
+  },
+  "candidates": [
+    {
+      "manufacturer": "ONI",
+      "model": "A650",
+      "scope": "current_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://oni-system.com/upload/medialibrary/f23/f2302f29e15df1b497ea7d17c3878cab.rar",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "A150",
+      "scope": "current_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://rusautomation.ru/catalog/documents/oni-a150-rukov.pdf",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "K740",
+      "scope": "current_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://rusautomation.ru/catalog/documents/k740-rukov.pdf",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "K750",
+      "scope": "current_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://oni-system.com/upload/medialibrary/a9a/a9adf34cd058d0924cd0241172319ff9.pdf",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "K751",
+      "scope": "current_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://oni-system.com/upload/podderzhka/fc/k751/rukovodstvo-po-ekspluatatsii-K751.pdf",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "FC-230",
+      "scope": "current_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://oni-system.com/upload/podderzhka/fc/fc-230/rukovodstvo-po-ekspluatatsii-FC-230.pdf",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "FC-430",
+      "scope": "current_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://oni-system.com/upload/podderzhka/fc/fc-430/rukovodstvo-po-ekspluatatsii-FC-430.pdf",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "FC-431",
+      "scope": "current_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://oni-system.com/upload/podderzhka/fc/fc-431/rukovodstvo-po-ekspluatatsii-FC-431.pdf",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "FC-455",
+      "scope": "current_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://cdn-01.iek.ru/media/original/7d8e3273f5ee622c3eb77180cbeb8d07bee7b32ba29996d2aa8176d890753244.pdf",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "FC-850",
+      "scope": "current_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://cdn-01.iek.ru/media/original/4074e309fc5cfe32025278b352856741e198962242041220c051f48b7a94af85.pdf",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "FC-870",
+      "scope": "current_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://cdn-01.iek.ru/media/original/4074e309fc5cfe32025278b352856741e198962242041220c051f48b7a94af85.pdf",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "A400",
+      "scope": "legacy_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://om-ek.ru/product/item/a400-33e037ip20f",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "M680",
+      "scope": "legacy_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://plavny-pusk.ru/catalogi-oni.html",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "ONI",
+      "model": "K800",
+      "scope": "legacy_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://ies-drives.ru/download/",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "IEK CONTROL",
+      "model": "A310",
+      "scope": "adjacent_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://oni-system.com/upload/podderzhka/fc/a310/rukovodstvo-po-ekspluatatsii-A310.pdf",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "IEK CONTROL",
+      "model": "L620",
+      "scope": "adjacent_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [
+        {
+          "url": "https://plavny-pusk.ru/catalogi-oni.html",
+          "status": "unverified_lead"
+        }
+      ],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "IEK CONTROL",
+      "model": "H800",
+      "scope": "adjacent_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [],
+      "evidence_complete": false,
+      "admitted_operations": []
+    },
+    {
+      "manufacturer": "IEK CONTROL",
+      "model": "C600",
+      "scope": "adjacent_candidate",
+      "status": "research_only",
+      "edition": null,
+      "firmware": null,
+      "source_leads": [],
+      "evidence_complete": false,
+      "admitted_operations": []
+    }
+  ],
+  "common_source_leads": [
+    {
+      "url": "https://www.oni-system.com/podderzhka/po/",
+      "status": "unverified_lead",
+      "purpose": "Original Studio software and examples"
+    },
+    {
+      "url": "https://cdn-01.iek.ru/media/original/6f3cef1010002aed84442474394fd0a3d5ed7ef33e5cfc702c4adbf07489d803.pdf",
+      "status": "unverified_lead",
+      "purpose": "FC-850/870 additional protocol documentation"
+    }
+  ]
+}
