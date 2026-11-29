@@ -675,6 +675,7 @@
             <div class="flex flex-wrap gap-2">
               <button id="snapStart" type="button" class="pro-btn-primary px-4 py-2 text-xs">Получить снимок</button>
               <button id="snapCancel" type="button" class="pro-btn-outline px-4 py-2 text-xs" disabled>Отменить чтение</button>
+              <button id="snapRecover" type="button" class="pro-btn-outline px-4 py-2 text-xs">Восстановить состояние</button>
             </div>
             <progress id="snapProgress" max="1" value="0" class="w-full"></progress>
             <p id="snapStatus" class="text-xs mono" aria-live="polite">Ожидание</p>
@@ -3006,13 +3007,24 @@
     });
 
     window.addEventListener('load', () => {
+      let pausedSim = null;
       window.snapshotWorkspace = new SnapshotWorkspace({
         invoke: TAURI_INVOKE, active: () => driveSession.active, catalog: PARAM_CATALOG,
         batchActive: () => Boolean(batchRead),
         onBusy: busy => {
           if (busy) {
+            if (telemetryMode === 'sim' && !pausedSim) {
+              const keys=['driveState','direction','faultCode','targetFreqHz','actualFreqHz','outputCurrentRaw','outputFreqRaw','outputCurrentA','dcBusVolt','outputVolt'];
+              pausedSim={session:driveSession.active,values:Object.fromEntries(keys.map(k=>[k,state[k]]))};
+            }
             telemetryEpoch++; state.allowWrite = false; eepromControl.dismiss(); syncSafetyUi();
             clearReadings(); resetMeasuredInterval(); recordScopeSample();
+            snapshotMonitorPaused=true; monitorError.textContent='Мониторинг приостановлен: снимок параметров'; monitorError.hidden=false;
+          } else {
+            if (pausedSim && telemetryMode==='sim' && pausedSim.session===driveSession.active) {
+              Object.assign(state,pausedSim.values);renderReadings();renderDriveDiagnostics();
+            }
+            pausedSim=null;snapshotMonitorPaused=false;displayMonitorError(null);resetMeasuredInterval();
           }
           syncDriveControls();
         },

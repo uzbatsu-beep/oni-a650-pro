@@ -19,7 +19,7 @@
   class Workspace {
     constructor(options){
       Object.assign(this,options);this.client=this.invoke?new SnapshotJobClient(this.invoke):null;
-      this.items=new Map();this.seq=0;this.job=null;this.busy=false;this.dialogBusy=false;this.report=null;this.reportArgs=null;this.generation=0;
+      this.items=new Map();this.seq=0;this.job=null;this.busy=false;this.tracking=false;this.dialogBusy=false;this.report=null;this.reportArgs=null;this.generation=0;
       this.$=id=>document.getElementById(id);
       this.groups=[...new Set(this.catalog.map(p=>p.g))].sort();
       this.directory='';try{this.directory=localStorage.getItem('oni.snapshot.directory')||'';}catch(_){}
@@ -35,6 +35,7 @@
       document.querySelectorAll('[data-snap-tab]').forEach(btn=>btn.onclick=()=>this.tab(btn.dataset.snapTab));
       this.$('snapStart').onclick=()=>this.run(()=>this.capture());
       this.$('snapCancel').onclick=()=>this.run(async()=>{if(this.job!==null)await this.client.cancel(this.job);});
+      this.$('snapRecover').onclick=()=>this.run(()=>this.recover());
       this.$('snapOpen').onclick=()=>this.run(()=>this.open('snapshot'));
       this.$('snapOpenOds').onclick=()=>this.run(()=>this.open('ods'));
       this.$('snapCompare').onclick=()=>this.run(()=>this.compare());
@@ -45,6 +46,7 @@
       window.addEventListener('beforeunload',event=>{if(this.busy||this.hasUnsaved()){event.preventDefault();event.returnValue='';}});
       this.plan();this.renderFiles();this.refreshSources();
       this.notice(this.client?'Подключите ПЧ для чтения. Сохранённые снимки можно сравнивать офлайн.':'Снимки доступны в Windows-приложении.');
+      if(this.client)this.run(()=>this.recover());
     }
     async run(fn){try{await fn();}catch(e){this.notice(String(e));this.notify(String(e),'error');}}
     notice(s){this.$('snapNotice').textContent=s;}
@@ -57,7 +59,7 @@
     capacity(){if(this.items.size>=MAX)throw Error('Закройте один из открытых источников (лимит '+MAX+').');}
     remember(path){if(!path)return;this.directory=directoryOf(path);try{localStorage.setItem('oni.snapshot.directory',this.directory);}catch(_){}}
     async dialog(fn){if(this.dialogBusy)throw Error('Файловый диалог уже открыт.');this.dialogBusy=true;try{return await fn();}finally{this.dialogBusy=false;}}
-    setBusy(value){this.busy=value;this.$('snapStart').disabled=value;this.$('snapCancel').disabled=!value;this.onBusy(value);}
+    setBusy(value){const changed=this.busy!==value;this.busy=value;this.$('snapStart').disabled=value;this.$('snapCancel').disabled=!value||this.job===null;if(changed)this.onBusy(value);}
     async capture(){
       this.native();if(this.busy||this.dialogBusy)return;this.capacity();
       const session=this.active();if(!session)throw Error('Подтвердите подключение к ПЧ или симулятору.');
@@ -65,27 +67,52 @@
       const groups=this.selected(),name=this.$('snapName').value.trim(),firmware=this.$('snapFirmware').value.trim()||null;
       if(!name||!groups.length)throw Error('Укажите имя и выберите группы.');
       if(this.hasUnsaved()&&!window.confirm('Есть несохранённые снимки. Они останутся в списке до закрытия приложения. Продолжить?'))return;
-      this.setBusy(true);this.$('snapCancel').disabled=true;
+      this.setBusy(true);
       try{
         this.job=await this.client.start(session.session_id,name,groups,firmware);
         this.$('snapCancel').disabled=false;
+        await this.track();
+      }catch(e){
+        // Do not abandon a possibly active or completed native job on IPC failure.
+        this.notice('Состояние не подтверждено. Нажмите «Восстановить состояние». '+String(e));
+        throw e;
+      }
+    }
+    async recover(){
+      this.native();if(this.tracking||this.dialogBusy)return;
+      const pending=await this.invoke('snapshot_pending');
+      for(const id of pending.retained){
+        if(![...this.items.values()].some(x=>x.jobId===id)){
+          const content=await this.client.result(id);await this.add('snapshot',content,null,true,id);
+        }
+      }
+      if(!pending.current){this.job=null;this.setBusy(false);return;}
+      this.job=pending.current.job_id;this.setBusy(true);this.$('snapCancel').disabled=false;await this.track();
+    }
+    async track(){
+      if(this.tracking)return;
+      this.tracking=true;
+      try{
         for(;;){
           const status=await this.client.status(this.job);
           this.$('snapProgress').max=Math.max(1,status.total);this.$('snapProgress').value=status.attempted;
           this.$('snapStatus').textContent=status.phase+' · '+status.attempted+'/'+status.total+
             ' · OK '+status.succeeded+' · ошибок '+status.failed+' · '+(status.current_code||'')+' · '+Math.round(status.elapsed_ms/1000)+' с';
           if(!['acquiring','finalizing'].includes(status.phase)){
-            if(status.phase==='failed')throw Error(status.error||'Ошибка получения снимка');
-            const content=await this.client.result(this.job);
-            await this.add('snapshot',content,null,true);this.notice('Снимок получен: '+status.completion+'. Сохраните его в файл.');this.tab('files');break;
+            if(status.phase==='failed'){this.job=null;this.setBusy(false);throw Error(status.error||'Ошибка получения снимка');}
+            const id=this.job,content=await this.client.result(id);
+            if(![...this.items.values()].some(x=>x.jobId===id))await this.add('snapshot',content,null,true,id);
+            await this.invoke('snapshot_retain',{jobId:id});
+            this.job=null;this.setBusy(false);
+            this.notice('Снимок получен: '+status.completion+'. Сохраните его в файл.');this.tab('files');break;
           }
           await new Promise(resolve=>setTimeout(resolve,SnapshotJobClient.POLL_MS));
         }
-      }finally{this.job=null;this.setBusy(false);}
+      }finally{this.tracking=false;}
     }
-    async add(kind,content,path,dirty){
+    async add(kind,content,path,dirty,jobId=null){
       this.capacity();const info=kind==='snapshot'?await this.invoke('snapshot_info',{content}):null;
-      const id='source-'+(++this.seq);this.items.set(id,{id,kind,content,path,dirty,info,name:info?.name||path?.split(/[\\/]/).pop()||'ODS'});
+      const id='source-'+(++this.seq);this.items.set(id,{id,kind,content,path,dirty,jobId,info,name:info?.name||path?.split(/[\\/]/).pop()||'ODS'});
       this.renderFiles();this.refreshSources(id);return id;
     }
     async open(kind){
@@ -95,10 +122,11 @@
     }
     async save(id){this.native();const item=this.items.get(id);if(!item||item.kind!=='snapshot')return;
       await this.dialog(async()=>{const path=await this.invoke('snapshot_save_file',{content:item.content,directory:this.directory||null});
-        if(path){item.path=path;item.dirty=false;this.remember(path);this.renderFiles();this.refreshSources();this.notice('Сохранено '+path);}});
+        if(path){if(item.jobId!==null)await this.invoke('snapshot_release',{jobId:item.jobId});item.path=path;item.dirty=false;this.remember(path);this.renderFiles();this.refreshSources();this.notice('Сохранено '+path);}});
     }
-    remove(id){if(this.dialogBusy||this.busy)return;const item=this.items.get(id);if(!item)return;
+    async remove(id){if(this.dialogBusy||this.busy)return;const item=this.items.get(id);if(!item)return;
       if(item.dirty&&!window.confirm('Закрыть несохранённый снимок без сохранения?'))return;
+      if(item.jobId!==null)await this.invoke('snapshot_release',{jobId:item.jobId});
       this.items.delete(id);this.invalidate();this.renderFiles();this.refreshSources();
     }
     renderFiles(){
@@ -113,7 +141,7 @@
         text.append(detail);if(item.path){const path=document.createElement('p');path.textContent=item.path;text.append(path);}
         row.append(text);
         if(item.kind==='snapshot'){const save=document.createElement('button');save.type='button';save.className='pro-btn-outline px-3 py-1.5 text-xs';save.textContent='Сохранить…';save.onclick=()=>this.run(()=>this.save(item.id));row.append(save);}
-        const close=document.createElement('button');close.type='button';close.className='pro-btn-outline px-3 py-1.5 text-xs';close.textContent='Закрыть';close.onclick=()=>this.remove(item.id);row.append(close);list.append(row);
+        const close=document.createElement('button');close.type='button';close.className='pro-btn-outline px-3 py-1.5 text-xs';close.textContent='Закрыть';close.onclick=()=>this.run(()=>this.remove(item.id));row.append(close);list.append(row);
       }
     }
     refreshSources(prefer){
