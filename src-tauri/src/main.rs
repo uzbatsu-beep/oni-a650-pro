@@ -14,7 +14,9 @@ mod gui_app {
     };
     use a650_core::addresses::parameter_addresses;
     use a650_core::ods::{parse_studio_profile, serialize_studio_profile, StudioProfile};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
+    use a650_core::snapshot::acquisition::{JobManager, JobStatus};
+    use std::collections::BTreeSet;
 
     #[tauri::command]
     pub fn list_serial_ports() -> Vec<SerialPortInfoDto> {
@@ -103,6 +105,7 @@ mod gui_app {
     ) -> Result<bool, String> {
         let mut sess = state.0.lock().map_err(|e| e.to_string())?;
         sess.require_session(session_id)?;
+        if allow_write { sess.require_snapshot_idle()?; }
         // Operator unlock is only possible on an offline simulator or a verified
         // live connection; reconnect/disconnect revokes any prior permission.
         if allow_write && !sess.simulated && !sess.connected {
@@ -163,6 +166,7 @@ mod gui_app {
     ) -> Result<RegisterExchangeResultDto, String> {
         let mut sess = state.0.lock().map_err(|e| e.to_string())?;
         sess.require_session(session_id)?;
+        sess.require_snapshot_idle()?;
         sess.read_registers_ex(address, count)
     }
 
@@ -197,9 +201,31 @@ mod gui_app {
         serialize_studio_profile(&profile)
     }
 
+    #[tauri::command]
+    pub async fn snapshot_start(state: tauri::State<'_, SharedDriveState>, jobs: tauri::State<'_, JobManager>,
+        session_id: u64, name: String, groups: BTreeSet<String>, firmware: Option<String>) -> Result<u64, String> {
+        let drive = Arc::clone(&state.0);
+        let manager = jobs.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || manager.start(drive, session_id, name, groups, firmware))
+            .await.map_err(|e| e.to_string())?
+    }
+    #[tauri::command]
+    pub fn snapshot_status(jobs: tauri::State<'_, JobManager>, job_id: u64) -> Result<JobStatus, String> {
+        jobs.status(job_id)
+    }
+    #[tauri::command]
+    pub fn snapshot_cancel(jobs: tauri::State<'_, JobManager>, job_id: u64) -> Result<(), String> {
+        jobs.cancel(job_id)
+    }
+    #[tauri::command]
+    pub fn snapshot_result(jobs: tauri::State<'_, JobManager>, job_id: u64) -> Result<String, String> {
+        jobs.result(job_id)
+    }
+
     pub fn run() {
         tauri::Builder::default()
-            .manage(SharedDriveState(Mutex::new(DriveSession::default())))
+            .manage(SharedDriveState(Arc::new(Mutex::new(DriveSession::default()))))
+            .manage(JobManager::default())
             .invoke_handler(tauri::generate_handler![
                 list_serial_ports,
                 get_connection_status,
@@ -214,6 +240,7 @@ mod gui_app {
                 stage_eeprom_parameter,
                 persist_eeprom_parameter,
                 read_registers_fc03,
+                snapshot_start, snapshot_status, snapshot_cancel, snapshot_result,
                 calc_parameter_addresses,
                 save_export_file,
                 import_ods_text,
