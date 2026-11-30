@@ -16,3 +16,6 @@ CI fix: initial run 46294243748, head e69c2da8, Rust E0308 in comparison.rs:69 (
 
 ## Update 2026-11-30 — 02.E
 PR #25 merged, main 160e79f52639a263e333bd602d5d1fae8ddb0669. PR final CI 46294557981 SUCCESS (58 Rust, 25 JS, 10 Python; Windows artifact 15323930377). Manual acceptance not started. See [A650M_02E_ACCEPTANCE.md](A650M_02E_ACCEPTANCE.md) for block-by-block procedure, PS/SA mapping, offline fixtures, evidence and release gate. Preserve read-only; do not claim hardware PASS without logs. No release or runtime change in this documentation PR. Next: E-01, then E-02; record each result, fix defects before proceeding. Check main CI 46349080228.
+
+## Acceptance outcome — 2026-11-30
+Owner's interactive report: all 41 E-01.01–E-10.02 cases PASS; no recorded remarks, FAIL/BLOCKED/NOT RUN. Main CI 46349080228 SUCCESS at 160e79f5. Updated acceptance matrix in PR #26. Evidence is operator-reported; exact tested EXE SHA, raw logs, test environment/rating details and transport inventory not supplied independently. No changes to runtime, no merge, no release. Next: review/merge documentation, decide versioned Windows release separately, then discuss A650M-03 (session recorder and diagnostics). Do not reopen the deferred universal runtime or enable automated parameter migration without owner approval.
