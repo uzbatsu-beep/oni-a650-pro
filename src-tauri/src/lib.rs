@@ -7,6 +7,7 @@ pub mod modbus;
 pub mod ods;
 pub mod safety;
 pub mod snapshot;
+pub mod recorder;
 
 #[cfg(test)]
 mod tests {

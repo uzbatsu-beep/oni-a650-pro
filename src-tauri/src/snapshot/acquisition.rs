@@ -71,7 +71,8 @@ impl JobManager {
                 format!("{} · {} · {}", st.port_name, st.baud_rate, st.frame_format))
         };
         let now = Utc::now();
-        let builder = SnapshotBuilder::new(format!("{}-{}", now.timestamp_nanos_opt().unwrap_or_default(), id),
+        let snapshot_id=format!("{}-{}", now.timestamp_nanos_opt().unwrap_or_default(), id);
+        let builder = SnapshotBuilder::new(snapshot_id.clone(),
             name, firmware, Connection { origin, transport, endpoint, unit_id: st.slave_id, session_id },
             groups, now).map_err(|e| e.to_string())?;
         let mut targets: Vec<_> = builder.targets().map(|(code, address)| (code.to_owned(), address)).collect();
@@ -79,6 +80,7 @@ impl JobManager {
             "F00.20" => 0, "F00.21" => 1, "F00.22" => 2, "F15.08" => 3, _ => 4,
         });
         actor.begin_snapshot(session_id, id)?;
+        actor.recorder_event("snapshot_identity",serde_json::json!({"job_id":id,"snapshot_id":snapshot_id}));
         drop(actor);
         let cancel = Arc::new(AtomicBool::new(false));
         inner.next_id = id;
@@ -93,7 +95,10 @@ impl JobManager {
                 manager.acquire(&worker_drive, session_id, id, builder, targets, &cancel, started, |_| {})
             })).unwrap_or_else(|_| Err("Snapshot worker panic".into()));
             // Release only this lease; never alter a replacement session.
-            if let Ok(mut actor) = worker_drive.lock() { actor.end_snapshot(session_id, id); }
+            if let Ok(mut actor) = worker_drive.lock() {
+                if actor.snapshot_owned(session_id,id){actor.recorder_event("snapshot_finished",serde_json::json!({"job_id":id,"snapshot_id":snapshot_id,"completion":result.as_ref().ok().map(|(c,_)|c)}));}
+                actor.end_snapshot(session_id, id);
+            }
             if let Ok(mut inner) = manager.inner.lock() {
                 if let Some(job) = inner.job.as_mut().filter(|j| j.status.job_id == id) {
                     job.status.elapsed_ms = started.elapsed().as_millis() as u64;

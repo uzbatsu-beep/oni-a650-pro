@@ -15,6 +15,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
 use crate::snapshot::ReadFailure;
+use crate::recorder::{self,Recorder,Handle,Reason,Exchange,Outcome};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -125,15 +126,21 @@ pub enum MonitorReadMode {
 struct LinkError {
     kind: ReadFailure,
     detail: String,
+    sent: bool,
+    mbap: bool,
+    rx_header: Option<String>,
 }
 impl LinkError {
     fn io(error: std::io::Error) -> Self {
         let kind = if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
             ReadFailure::Timeout
         } else { ReadFailure::TransportError };
-        Self { kind, detail: error.to_string() }
+        Self { kind, detail: error.to_string(), sent:false, mbap:false, rx_header:None }
     }
-    fn invalid(detail: String) -> Self { Self { kind: ReadFailure::InvalidResponse, detail } }
+    fn invalid(detail: String) -> Self { Self { kind: ReadFailure::InvalidResponse, detail, sent:true, mbap:true, rx_header:None } }
+    fn after_send(mut self)->Self{self.sent=true;self}
+    fn header(mut self,header:&[u8])->Self{self.rx_header=Some(format_hex(header));self}
+    fn outcome(&self)->Outcome{if self.mbap{Outcome::MbapError}else if self.kind==ReadFailure::Timeout{Outcome::Timeout}else{Outcome::TransportError}}
     fn context(mut self, prefix: &str) -> Self { self.detail = format!("{prefix}: {}", self.detail); self }
 }
 #[derive(Debug, thiserror::Error)]
@@ -166,25 +173,26 @@ impl DriveLink {
 }
 
 fn exchange_rtu<T: Read + Write + ?Sized>(stream: &mut T, request: &[u8], tail: usize, timeout: Duration) -> Result<Vec<u8>, LinkError> {
-    stream.write_all(request).and_then(|_| stream.flush()).map_err(LinkError::io)?;
-    read_modbus_rtu_response(stream, tail, timeout)
+    stream.write_all(request).map_err(LinkError::io)?;
+    stream.flush().map_err(|e|LinkError::io(e).after_send())?;
+    read_modbus_rtu_response(stream, tail, timeout).map_err(LinkError::after_send)
 }
 
 fn exchange_modbus_tcp(stream: &mut TcpStream, request: &[u8], timeout: Duration) -> Result<Vec<u8>, LinkError> {
     stream.write_all(request).map_err(LinkError::io)?;
     let deadline = Instant::now() + timeout;
     let mut header = [0; 6];
-    read_bytes_with_deadline(stream, &mut header, deadline).map_err(|e| LinkError::io(e).context("Modbus TCP, заголовок MBAP"))?;
+    read_bytes_with_deadline(stream, &mut header, deadline).map_err(|e| LinkError::io(e).after_send().context("Modbus TCP, заголовок MBAP"))?;
     if header[..2] != request[..2] || header[2..4] != [0, 0] {
-        return Err(LinkError::invalid(format!("Некорректный MBAP (Transaction ID / Protocol ID): {}", format_hex(&header))));
+        return Err(LinkError::invalid(format!("Некорректный MBAP (Transaction ID / Protocol ID): {}", format_hex(&header))).header(&header));
     }
     // Length includes Unit ID and at most 253 PDU bytes. TCP may fragment the reply.
     let length = usize::from(u16::from_be_bytes([header[4], header[5]]));
-    if !(2..=254).contains(&length) { return Err(LinkError::invalid(format!("Некорректная длина MBAP: {length}"))); }
+    if !(2..=254).contains(&length) { return Err(LinkError::invalid(format!("Некорректная длина MBAP: {length}")).header(&header)); }
     let mut frame = header.to_vec();
     frame.resize(header.len() + length, 0);
     read_bytes_with_deadline(stream, &mut frame[header.len()..], deadline)
-        .map_err(|e| LinkError::io(e).context("Modbus TCP, тело ответа"))?;
+        .map_err(|e| LinkError::io(e).after_send().context("Modbus TCP, тело ответа"))?;
     Ok(frame)
 }
 
@@ -205,6 +213,10 @@ pub struct EepromPreview {
 pub struct DriveSession {
     pending_eeprom: BTreeMap<String, EepromItem>,
     snapshot_job: Option<u64>,
+    recorder: Option<Recorder>,
+    recorder_handle: Option<Handle>,
+    recorder_trace: Option<Exchange>,
+    recorder_source: &'static str,
     session_id: u64,
     next_transaction_id: u16,
     ethernet_protocol: EthernetProtocol,
@@ -301,6 +313,7 @@ impl Default for DriveSession {
             guard,
             pending_eeprom: BTreeMap::new(),
             snapshot_job: None,
+            recorder: None, recorder_handle: None, recorder_trace: None, recorder_source:"actor",
             sim_regs,
             audit_log: Vec::new(),
             parameters,
@@ -394,6 +407,7 @@ impl DriveSession {
     }
 
     fn reset_measurements(&mut self) {
+        if let Some(mut recorder)=self.recorder.take(){recorder.event("session_ended",serde_json::json!({}));recorder.finish(Reason::SessionChanged);}
         self.session_id += 1;
         self.snapshot_job = None;
         self.pending_eeprom.clear();
@@ -411,11 +425,48 @@ impl DriveSession {
         self.monitor_sample_ttl = Duration::from_secs(5);
     }
 
+    pub fn recorder_handle(&self)->Option<Handle>{self.recorder_handle.clone()}
+    pub fn attach_recorder(&mut self,session_id:u64,mut recorder:Recorder)->Result<(),String>{
+        if self.require_session(session_id).is_err() || recorder.session_id()!=session_id || (!self.connected&&!self.simulated)
+            || self.recorder_handle.as_ref().is_some_and(|h|h.active()){
+            recorder.finish(Reason::SessionChanged);return Err("Сеанс изменился или запись уже активна".into());
+        }
+        recorder.event("recording_started",serde_json::json!({"connected":self.connected||self.simulated,"read_only":self.guard.read_only}));
+        self.recorder_handle=Some(recorder.handle());self.recorder=Some(recorder);Ok(())
+    }
+    pub fn stop_recorder(&mut self,id:&str)->Result<(),String>{
+        if self.recorder.as_ref().is_some_and(|r|r.recording_id()==id){
+            if let Some(mut r)=self.recorder.take(){r.finish(Reason::UserStop);}
+            Ok(())
+        }else{Err("Запись изменилась или завершена".into())}
+    }
+    pub fn recorder_marker(&mut self,id:&str,text:String)->Result<(),String>{
+        self.recorder.as_mut().filter(|r|r.recording_id()==id).ok_or("Запись изменилась или завершена")?.marker(text)
+    }
+    pub fn recorder_event(&mut self,name:&'static str,details:serde_json::Value){if let Some(r)=&mut self.recorder{r.event(name,details);}}
+    fn trace_begin(&mut self,fc:u8,address:u16,count:u16){
+        if self.recorder.as_ref().is_some_and(|r|r.accepting()){self.recorder_trace=Some(Exchange{fc,address,count,attempted:false,sent:false,received:false,
+            outcome:Outcome::Rejected,exception:None,tx:None,rx:None,values:vec![],rtt_us:None,
+            source:if self.snapshot_job.is_some(){"snapshot"}else{self.recorder_source},connected:self.connected||self.simulated,write_unverified:false});}
+    }
+    fn trace_tx(&mut self,hex:&str){if let Some(t)=&mut self.recorder_trace{t.attempted=true;t.tx=Some(hex.into());}}
+    fn trace_result(&mut self,sent:bool,received:bool,rx:Option<&str>,outcome:Outcome,exception:Option<u8>,elapsed:Option<u64>){
+        if let Some(t)=&mut self.recorder_trace{t.sent=sent;t.received=received;t.rx=rx.map(str::to_owned);t.outcome=outcome;t.exception=exception;t.rtt_us=elapsed;}
+    }
+    fn trace_finish(&mut self,result:Option<&RegisterExchangeResultDto>){
+        if let Some(mut t)=self.recorder_trace.take(){
+            if let Some(r)=result{t.outcome=Outcome::Ok;t.values=r.values.clone();}
+            t.write_unverified=t.fc==6&&t.attempted&&t.outcome!=Outcome::Ok;
+            t.connected=self.connected||self.simulated;
+            if let Some(r)=&mut self.recorder{r.exchange(t);}
+        }
+    }
     pub fn begin_snapshot(&mut self, session_id: u64, job: u64) -> Result<(), String> {
         self.require_session(session_id)?;
         self.require_snapshot_idle()?;
         if !self.simulated && !self.connected { return Err("ПЧ не подключён".into()); }
         self.snapshot_job = Some(job);
+        self.recorder_event("snapshot_started",serde_json::json!({"job_id":job}));
         // The user must explicitly unlock again after a snapshot.
         self.guard.read_only = true;
         self.pending_eeprom.clear();
@@ -431,6 +482,7 @@ impl DriveSession {
     pub fn end_snapshot(&mut self, session_id: u64, job: u64) {
         if self.snapshot_owned(session_id, job) {
             self.snapshot_job = None;
+            self.recorder_event("snapshot_lease_released",serde_json::json!({"job_id":job}));
             self.measured.clear();
             self.poll_step_idx = 0;
             self.last_monitor_diagnostics = None;
@@ -446,6 +498,16 @@ impl DriveSession {
     }
 
     pub fn record_audit(&mut self, op: &str, details: serde_json::Value) {
+        // Only allowlisted structured fields; never archive arbitrary legacy error text/frames.
+        if let Some(r)=&mut self.recorder{
+            match op{
+                "write_rejected"=>r.operation("write_rejected_or_unverified",serde_json::json!({"address":details["address"],"reason":"see_correlated_fc06_result_if_attempted"})),
+                "persist_eeprom_parameter"=>r.operation("persist_eeprom_confirmed",serde_json::json!({"parameter":details["parameter"]})),
+                "set_safety_guard"=>r.operation("safety_guard_changed",serde_json::json!({"allow_write":details["allow_write"]})),
+                "set_safety_guard_denied"=>r.operation("safety_guard_denied",serde_json::json!({})),
+                _=>{}
+            }
+        }
         let entry = AuditLogEntry::new(op, self.slave_id, &self.model, details);
         self.audit_log.insert(0, entry);
         if self.audit_log.len() > 200 {
@@ -667,7 +729,7 @@ impl DriveSession {
         value: u16,
         _stop_only_code: Option<&str>, // Legacy UI hint is never trusted.
     ) -> Result<RegisterExchangeResultDto, String> {
-        self.require_snapshot_idle()?;
+        if let Err(e)=self.require_snapshot_idle(){return self.reject_write(address,value,e);}
         self.authorize_ram_write(address, value)?;
         let result = self.exchange_fc06(address, value)?;
         if let Some(item) = self.parameters.iter().filter(|p| persistent_setting(p)).find_map(|p| {
@@ -802,6 +864,12 @@ impl DriveSession {
     }
 
     fn exchange_fc06(&mut self, address: u16, value: u16) -> Result<RegisterExchangeResultDto, String> {
+        self.trace_begin(6,address,1);
+        let result=self.exchange_fc06_inner(address,value);
+        self.trace_finish(result.as_ref().ok());
+        result
+    }
+    fn exchange_fc06_inner(&mut self,address:u16,value:u16)->Result<RegisterExchangeResultDto,String>{
         let req = WriteRegisterRequest::new(self.slave_id, address, value)
             .map_err(|e| e.to_string())?;
         let tx_bytes = self.wire_request(req.to_bytes());
@@ -811,6 +879,7 @@ impl DriveSession {
         let t0 = Instant::now();
 
         let rx_hex = if self.simulated {
+            self.trace_tx(&tx_hex);
             if address == 0x2000 {
                 match value {
                     1 => {
@@ -848,6 +917,7 @@ impl DriveSession {
             parse_write_response(req, &tx_bytes).map_err(|e| e.to_string())?;
             self.rx_count += 1;
             self.last_rx_hex = tx_hex.clone();
+            self.trace_result(true,true,Some(&tx_hex),Outcome::Ok,None,Some(t0.elapsed().as_micros() as u64));
             tx_hex.clone()
         } else {
             if let Err(e) = self.ensure_port_open() {
@@ -855,11 +925,13 @@ impl DriveSession {
                 self.connected = false;
                 self.guard.read_only = true;
                 self.last_error = Some(e.clone());
+                self.trace_result(false,false,None,Outcome::TransportError,None,None);
                 return Err(e);
             }
             self.enforce_interframe_guard();
             let timeout = Duration::from_millis(self.timeout_ms.max(250));
 
+            self.trace_tx(&tx_hex);let wire_started=Instant::now();
             let io_res = self.link.as_mut().ok_or("Транспорт не подключён")?
                 .exchange(&tx_bytes, 5, timeout);
 
@@ -868,6 +940,7 @@ impl DriveSession {
             let rx_buf = match io_res {
                 Ok(buf) => buf,
                 Err(error) => {
+                    self.trace_result(error.sent,false,error.rx_header.as_deref(),error.outcome(),None,Some(wire_started.elapsed().as_micros() as u64));
                     self.err_count += 1;
                     self.link = None;
                     self.connected = false;
@@ -884,6 +957,8 @@ impl DriveSession {
             let echo = if self.uses_mbap() { parse_write_body(req, &rx_buf[6..]) }
                 else { parse_write_response(req, &rx_buf) };
             if let Err(err) = echo {
+                let (outcome,exception)=match &err{ModbusError::CrcMismatch{..}=>(Outcome::CrcError,None),ModbusError::DriveException{code,..}=>(Outcome::ModbusException,Some(*code)),_=>(Outcome::WriteUnknown,None)};
+                self.trace_result(true,true,Some(&rx_s),outcome,exception,Some(wire_started.elapsed().as_micros() as u64));
                 self.err_count += 1;
                 self.connected = false;
                 self.link = None;
@@ -893,6 +968,7 @@ impl DriveSession {
                 self.last_error = Some(msg.clone());
                 return self.reject_write(address, value, msg);
             }
+            self.trace_result(true,true,Some(&rx_s),Outcome::Ok,None,Some(wire_started.elapsed().as_micros() as u64));
             self.rx_count += 1;
             self.connected = true;
             self.last_error = None;
@@ -936,6 +1012,12 @@ impl DriveSession {
     }
 
     pub(crate) fn read_registers_typed(&mut self, address: u16, count: u16) -> Result<RegisterExchangeResultDto, TypedReadError> {
+        self.trace_begin(3,address,count);
+        let result=self.read_registers_inner(address,count);
+        self.trace_finish(result.as_ref().ok());
+        result
+    }
+    fn read_registers_inner(&mut self,address:u16,count:u16)->Result<RegisterExchangeResultDto,TypedReadError>{
         let req = ReadRegistersRequest::new(self.slave_id, address, count)
             .map_err(|e| TypedReadError::new(ReadFailure::InvalidResponse, e.to_string()))?;
         let tx_bytes = self.wire_request(req.to_bytes());
@@ -945,6 +1027,7 @@ impl DriveSession {
         let t0 = Instant::now();
 
         if self.simulated {
+            self.trace_tx(&tx_hex);
             let mut vals = Vec::with_capacity(count as usize);
             let mut payload = vec![self.slave_id, 0x03, (count * 2) as u8];
             for offset in 0..count {
@@ -961,6 +1044,7 @@ impl DriveSession {
             self.last_rx_hex = rx_hex.clone();
             let rtt_ms = t0.elapsed().as_millis() as u64;
             self.last_rtt_ms = rtt_ms;
+            self.trace_result(true,true,Some(&rx_hex),Outcome::Ok,None,Some(t0.elapsed().as_micros() as u64));
             Ok(RegisterExchangeResultDto {
                 values: vals,
                 tx_hex,
@@ -975,12 +1059,14 @@ impl DriveSession {
                 self.measured.clear();
                 self.guard.read_only = true;
                 self.last_error = Some(e.clone());
+                self.trace_result(false,false,None,Outcome::TransportError,None,None);
                 return Err(TypedReadError::new(ReadFailure::TransportError, e));
             }
             self.enforce_interframe_guard();
             let timeout = Duration::from_millis(self.timeout_ms.max(200));
             let expected_tail = (count as usize) * 2 + 2;
 
+            self.trace_tx(&tx_hex);let wire_started=Instant::now();
             let io_res = self.link.as_mut().ok_or_else(|| TypedReadError::new(ReadFailure::TransportError, "Транспорт не подключён".into()))?
                 .exchange(&tx_bytes, expected_tail, timeout);
 
@@ -989,6 +1075,7 @@ impl DriveSession {
             let rx_buf = match io_res {
                 Ok(buf) => buf,
                 Err(e) => {
+                    self.trace_result(e.sent,false,e.rx_header.as_deref(),e.outcome(),None,Some(wire_started.elapsed().as_micros() as u64));
                     self.err_count += 1;
                     self.connected = false;
                     self.measured.clear();
@@ -1007,6 +1094,8 @@ impl DriveSession {
             let rx_hex = format_hex(&rx_buf);
             self.last_rx_hex = rx_hex.clone();
             let vals = self.accept_reading(address, count, &rx_buf).map_err(|e| {
+                let (outcome,exception)=match &e{ModbusError::CrcMismatch{..}=>(Outcome::CrcError,None),ModbusError::DriveException{code,..}=>(Outcome::ModbusException,Some(*code)),_=>(Outcome::InvalidResponse,None)};
+                self.trace_result(true,true,Some(&rx_hex),outcome,exception,Some(wire_started.elapsed().as_micros() as u64));
                 self.err_count += 1;
                 let msg = format!("FC03 0x{address:04X}, регистров {count}: {e} (RX: {rx_hex})");
                 self.last_error = Some(msg.clone());
@@ -1016,6 +1105,7 @@ impl DriveSession {
                 };
                 TypedReadError { failure, exception, detail: msg }
             })?;
+            self.trace_result(true,true,Some(&rx_hex),Outcome::Ok,None,Some(wire_started.elapsed().as_micros() as u64));
             self.rx_count += 1;
             self.last_error = None;
             let rtt_ms = t0.elapsed().as_millis() as u64;
@@ -1070,6 +1160,11 @@ impl DriveSession {
     }
 
     pub fn poll_monitor_mode(&mut self, requested: MonitorReadMode, period_ms: u64) -> Result<DriveTelemetryDto, String> {
+        let previous=self.recorder_source;self.recorder_source="monitor";
+        let result=self.poll_monitor_inner(requested,period_ms);
+        self.recorder_source=previous;result
+    }
+    fn poll_monitor_inner(&mut self,requested:MonitorReadMode,period_ms:u64)->Result<DriveTelemetryDto,String>{
         if self.snapshot_job.is_some() || self.simulated {
             return Ok(self.telemetry_snapshot());
         }
