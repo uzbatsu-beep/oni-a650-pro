@@ -1004,6 +1004,42 @@
 
       <!-- ВКЛАДКА 5: ДИАГНОСТИКА, СПРАВОЧНИК ОШИБОК И ЛОГ MODBUS -->
       <section id="tab-diagnostics" class="tab-panel hidden space-y-4">
+        <div class="pro-card p-4 space-y-3" id="recorderWorkspace">
+          <h3 class="text-sm font-bold">Регистратор сеансов · A650M</h3>
+          <p class="text-xs pro-text-muted">Пассивная запись фактического обмена Rust. Не запускает дополнительные запросы. Симулятор: только фактические транзакции ядра, не анимация UI.</p>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" data-rec-tab="live" class="pro-btn-primary px-3 py-2 text-xs">Регистратор</button>
+            <button type="button" data-rec-tab="events" class="pro-btn-outline px-3 py-2 text-xs">События</button>
+            <button type="button" data-rec-tab="files" class="pro-btn-outline px-3 py-2 text-xs">Сеансы</button>
+          </div>
+          <div id="recNotice" class="text-xs" role="status" aria-live="polite"></div>
+          <div data-rec-panel="live" class="space-y-3">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+              <label class="text-xs">Имя сеанса<input id="recName" class="pro-input w-full" maxlength="128" value="Диагностика A650M"></label>
+              <label class="text-xs">Режим<select id="recMode" class="pro-input w-full"><option value="diagnostic">Диагностика</option><option value="telemetry" selected>Телеметрия</option><option value="full">Полный</option></select></label>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button id="recStart" type="button" class="pro-btn-primary px-3 py-2 text-xs">Начать запись…</button>
+              <button id="recStop" type="button" class="pro-btn-outline px-3 py-2 text-xs" disabled>Остановить</button>
+              <input id="recMarker" class="pro-input flex-1 text-xs" placeholder="Отметка оператора" maxlength="500">
+              <button id="recMark" type="button" class="pro-btn-outline px-3 py-2 text-xs" disabled>Добавить отметку</button>
+            </div>
+            <div id="recState" class="text-xs mono">STOP</div>
+            <div id="recStats" class="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs"></div>
+          </div>
+          <div data-rec-panel="events" class="hidden space-y-2"><p class="text-xs pro-text-muted">Последние 100 событий и операций. Полный файл — в «Сеансах».</p><div id="recRecent" class="space-y-1 max-h-96 overflow-auto"></div></div>
+          <div data-rec-panel="files" class="hidden space-y-2">
+            <div class="flex flex-wrap gap-2">
+              <button id="recOpen" type="button" class="pro-btn-outline px-3 py-2 text-xs">Открыть .odrec.jsonl…</button>
+              <button id="recLast" type="button" class="pro-btn-outline px-3 py-2 text-xs" disabled>Последний сеанс</button>
+              <select id="recFilter" class="pro-input text-xs"><option value="all">Все записи</option><option value="telemetry">Телеметрия</option><option value="communication">Обмен</option><option value="event">События</option><option value="operation">Операции</option><option value="marker">Отметки</option></select>
+              <button id="recExport" type="button" class="pro-btn-outline px-3 py-2 text-xs" disabled>CSV выбранной категории…</button>
+            </div>
+            <div id="recFileInfo" class="text-xs pro-text-muted"></div>
+            <div class="flex gap-2 items-center"><button id="recPrev" type="button" class="pro-btn-outline px-2 py-1 text-xs" disabled>Назад</button><span id="recPage" class="text-xs mono"></span><button id="recNext" type="button" class="pro-btn-outline px-2 py-1 text-xs" disabled>Далее</button></div>
+            <div class="overflow-x-auto"><table class="w-full text-xs"><thead><tr><th>№ / время</th><th>Категория</th><th>Данные</th></tr></thead><tbody id="recRows"></tbody></table></div>
+          </div>
+        </div>
         <div id="active-fault" class="pro-card p-4 border-l-4 hidden" style="border-left-color: var(--danger);">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -1191,6 +1227,7 @@
   <script src="drive-session.js"></script>
   <script src="snapshot-job.js"></script>
   <script src="snapshot-workspace.js"></script>
+  <script src="recorder-workspace.js"></script>
   <script src="eeprom.js"></script>
   <script src="scope-math.js"></script>
   <script src="wizard-profile.js"></script>
@@ -3007,6 +3044,7 @@
     });
 
     window.addEventListener('load', () => {
+      window.recorderWorkspace=new RecorderWorkspace(TAURI_INVOKE,()=>driveSession.active);
       let pausedSim = null;
       window.snapshotWorkspace = new SnapshotWorkspace({
         invoke: TAURI_INVOKE, active: () => driveSession.active, catalog: PARAM_CATALOG,

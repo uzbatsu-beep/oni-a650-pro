@@ -17,6 +17,7 @@ mod gui_app {
     use std::sync::{Arc, Mutex};
     use a650_core::snapshot::acquisition::{JobManager, JobStatus, PendingJobs};
     use tauri::Manager;
+    use a650_core::recorder::{self,Recorder,Header,Mode,Status,Page};
     use a650_core::snapshot::{Snapshot, comparison::{self, Input, Report, SourceInfo}};
     use std::collections::BTreeSet;
 
@@ -273,19 +274,91 @@ mod gui_app {
     pub fn snapshot_retain(jobs:tauri::State<'_,JobManager>,job_id:u64)->Result<(),String>{jobs.retain(job_id)}
     #[tauri::command]
     pub fn snapshot_release(jobs:tauri::State<'_,JobManager>,job_id:u64)->Result<(),String>{jobs.release(job_id)}
+    #[tauri::command]
+    pub async fn recorder_start(window:tauri::Window,state:tauri::State<'_,SharedDriveState>,session_id:u64,
+        name:String,mode:Mode,directory:Option<String>)->Result<Option<Status>,String>{
+        #[cfg(windows)]{
+            let owner=window.hwnd().map_err(|e|e.to_string())?.0 as isize;let drive=Arc::clone(&state.0);
+            tauri::async_runtime::spawn_blocking(move||{
+                let header={
+                    let actor=drive.lock().map_err(|e|e.to_string())?;
+                    actor.require_session(session_id)?;
+                    if !actor.simulated&&!actor.connected{return Err("Подключите ПЧ".into());}
+                    if actor.recorder_handle().is_some_and(|h|h.active()){return Err("Запись уже выполняется".into());}
+                    let st=actor.status_dto();let transport=if st.simulated{"simulator"}else if st.ethernet_endpoint.is_some(){
+                        if st.ethernet_protocol==Some(EthernetProtocol::ModbusTcp){"modbus_tcp"}else{"rtu_over_tcp"}
+                    }else{"serial_rtu"};
+                    Header{recording_id:format!("{}-{}",chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),session_id),
+                        session_id,origin:if st.simulated{"simulator"}else{"physical"}.into(),transport:transport.into(),
+                        endpoint:if st.simulated{"simulator".into()}else{format!("{} · {} · {}",st.port_name,st.baud_rate,st.frame_format)},unit_id:st.slave_id,mode,name}
+                };
+                let Some(path)=crate::file_dialog::choose_save(owner,"recording",directory.as_deref())?else{return Ok(None)};
+                let rec=Recorder::start(&path,header)?;let handle=rec.handle();
+                drive.lock().map_err(|e|e.to_string())?.attach_recorder(session_id,rec)?;
+                handle.status().map(Some)
+            }).await.map_err(|e|e.to_string())?
+        }
+        #[cfg(not(windows))]{let _=(window,state,session_id,name,mode,directory);Err("Требуется Windows".into())}
+    }
+    #[tauri::command]
+    pub async fn recorder_status(state:tauri::State<'_,SharedDriveState>)->Result<Option<Status>,String>{
+        let drive=Arc::clone(&state.0);
+        tauri::async_runtime::spawn_blocking(move||{
+            let h=drive.lock().map_err(|e|e.to_string())?.recorder_handle();
+            h.map(|h|h.status()).transpose()
+        }).await.map_err(|e|e.to_string())?
+    }
+    #[tauri::command]
+    pub async fn recorder_stop(state:tauri::State<'_,SharedDriveState>)->Result<(),String>{
+        let drive=Arc::clone(&state.0);
+        tauri::async_runtime::spawn_blocking(move||drive.lock().map_err(|e|e.to_string())?.stop_recorder()).await.map_err(|e|e.to_string())?
+    }
+    #[tauri::command]
+    pub async fn recorder_marker(state:tauri::State<'_,SharedDriveState>,text:String)->Result<(),String>{
+        let drive=Arc::clone(&state.0);
+        tauri::async_runtime::spawn_blocking(move||drive.lock().map_err(|e|e.to_string())?.recorder_marker(text)).await.map_err(|e|e.to_string())?
+    }
+    #[tauri::command]
+    pub async fn recorder_open(window:tauri::Window,directory:Option<String>)->Result<Option<String>,String>{
+        #[cfg(windows)]{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as isize;
+            tauri::async_runtime::spawn_blocking(move||crate::file_dialog::choose_open(owner,"recording",directory.as_deref())
+                .map(|p|p.map(|p|p.display().to_string()))).await.map_err(|e|e.to_string())?
+        }
+        #[cfg(not(windows))]{let _=(window,directory);Err("Требуется Windows".into())}
+    }
+    #[tauri::command]
+    pub async fn recorder_page(path:String,kind:String,offset:u64)->Result<Page,String>{
+        tauri::async_runtime::spawn_blocking(move||recorder::page(std::path::Path::new(&path),&kind,offset)).await.map_err(|e|e.to_string())?
+    }
+    #[tauri::command]
+    pub async fn recorder_export(window:tauri::Window,path:String,kind:String,directory:Option<String>)->Result<Option<String>,String>{
+        #[cfg(windows)]{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as isize;
+            tauri::async_runtime::spawn_blocking(move||{
+                use std::io::Write;
+                let Some(dest)=crate::file_dialog::choose_save(owner,"recording_csv",directory.as_deref())?else{return Ok(None)};
+                let mut temp=tempfile::NamedTempFile::new_in(dest.parent().ok_or("Нет папки")?).map_err(|e|e.to_string())?;
+                temp.write_all(b"\xef\xbb\xbf").map_err(|e|e.to_string())?;
+                recorder::export_csv(std::path::Path::new(&path),&kind,&mut temp)?;
+                temp.as_file().sync_all().map_err(|e|e.to_string())?;
+                temp.persist(&dest).map_err(|e|e.to_string())?;Ok(Some(dest.display().to_string()))
+            }).await.map_err(|e|e.to_string())?
+        }
+        #[cfg(not(windows))]{let _=(window,path,kind,directory);Err("Требуется Windows".into())}
+    }
     pub fn run() {
         tauri::Builder::default()
             .manage(SharedDriveState(Arc::new(Mutex::new(DriveSession::default()))))
             .manage(JobManager::default())
             .on_window_event(|window,event| {
                 if let tauri::WindowEvent::CloseRequested { api,.. }=event {
-                    if window.state::<JobManager>().close_blocked(){
+                    let recorder_active=window.state::<SharedDriveState>().0.try_lock().map(|a|a.recorder_handle().is_some_and(|h|h.active())).unwrap_or(true);
+                    if window.state::<JobManager>().close_blocked()||recorder_active{
                         api.prevent_close();
                         #[cfg(windows)]
                         if let Ok(hwnd)=window.hwnd(){
                             use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW,MB_OK,MB_ICONWARNING};
                             let title:Vec<u16>="ONI A650M PRO".encode_utf16().chain(Some(0)).collect();
-                            let message:Vec<u16>="Чтение выполняется или есть несохранённые снимки. Откройте «Снимки и сравнение», завершите чтение, сохраните или явно закройте снимки.".encode_utf16().chain(Some(0)).collect();
+                            let message:Vec<u16>="Чтение или запись сеанса выполняется либо есть несохранённые снимки. Завершите запись в «Диагностике» и сохраните или закройте снимки.".encode_utf16().chain(Some(0)).collect();
                             unsafe { MessageBoxW(hwnd.0 as _,message.as_ptr(),title.as_ptr(),MB_OK|MB_ICONWARNING); }
                         }
                     }
@@ -308,6 +381,7 @@ mod gui_app {
                 snapshot_start, snapshot_status, snapshot_cancel, snapshot_result,
                 snapshot_info, snapshot_compare, snapshot_open_file, snapshot_save_file, snapshot_export_comparison,
                 snapshot_pending, snapshot_retain, snapshot_release,
+                recorder_start, recorder_status, recorder_stop, recorder_marker, recorder_open, recorder_page, recorder_export,
                 calc_parameter_addresses,
                 save_export_file,
                 import_ods_text,

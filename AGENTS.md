@@ -7,3 +7,5 @@
 - Update ROADMAP and handoff when scope, implementation, tests or blockers change. One coherent PR per agreed stage; no release/version change or merge without explicit approval. No secrets or real installation addresses in fixtures.
 
 - EI-33–44 approved: combined 02.C+D. Comparison must stay offline, strict A650M catalog, no ODS editor mutation, no FC06. Read only values are evidence, never transferable. Unknown nameplate/frequency context must stay unknown; CSV must match the selected source pair and filter. Native dialogs only; protect unsaved snapshots; no SQLite. See handoff for exact outstanding QA.
+
+- EI-45–63: passive Rust recorder, no extra Modbus traffic, no disk I/O under actor Mutex, bounded queue and explicit terminal errors, no secret frames or unfiltered audit/error text. Session change ends recording. Unknown F15.08 remains RAW-only. Do not claim full simulator UI animation is physical telemetry. See docs/A650M_03_RECORDER.md and latest handoff.
