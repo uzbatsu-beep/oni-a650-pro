@@ -51,7 +51,7 @@ jobs:
         with:
           node-version: '22'
       - name: Test drive sessions, oscilloscope and wizard profiles
-        run: node --test ../ui/tests/drive-diagnostics.test.cjs ../ui/tests/drive-session.test.cjs ../ui/tests/scope-math.test.cjs ../ui/tests/wizard-profile.test.cjs ../ui/tests/snapshot-job.test.cjs ../ui/tests/snapshot-workspace.test.cjs
+        run: node --test ../ui/tests/drive-diagnostics.test.cjs ../ui/tests/drive-session.test.cjs ../ui/tests/scope-math.test.cjs ../ui/tests/wizard-profile.test.cjs ../ui/tests/snapshot-job.test.cjs ../ui/tests/snapshot-workspace.test.cjs ../ui/tests/recorder-workspace.test.cjs
       - name: Build Windows executable with embedded UI
         run: cargo build --locked --release --features tauri/custom-protocol
       - name: Check desktop startup

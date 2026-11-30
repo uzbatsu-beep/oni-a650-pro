@@ -4,7 +4,7 @@ use chrono::Utc;
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,VecDeque},fs::{File,OpenOptions},io::{BufRead,BufReader,BufWriter,Write},path::Path,
- sync::{Arc,Mutex,mpsc::{self,SyncSender,TrySendError,RecvTimeoutError},atomic::{AtomicU64,AtomicU8,Ordering}},time::{Duration,Instant}};
+ sync::{Arc,Mutex,mpsc::{self,SyncSender,TrySendError,RecvTimeoutError},atomic::{AtomicBool,AtomicU64,AtomicU8,Ordering}},time::{Duration,Instant}};
 
 pub const LIMIT:u64=100*1024*1024;
 const QUEUE:usize=4096;
@@ -15,7 +15,7 @@ const FOOTER:u64=16384;
 pub enum Mode{Diagnostic,Telemetry,Full}
 #[derive(Debug,Clone,Serialize,Deserialize)]
 pub struct Header{
-    pub recording_id:String,pub session_id:u64,pub origin:String,pub transport:String,
+    pub recording_id:String,pub session_id:u64,pub model:String,pub origin:String,pub transport:String,
     pub endpoint:String,pub unit_id:u8,pub mode:Mode,pub name:String,
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize)]
@@ -39,7 +39,7 @@ pub struct Status{
     pub header:Header,pub path:String,pub phase:String,pub reason:Reason,pub bytes:u64,pub records:u64,
     pub dropped:u64,pub stats:Stats,pub recent:Vec<Value>,pub error:Option<String>,
 }
-struct Shared{stop:AtomicU8,dropped:AtomicU64,status:Mutex<Status>}
+struct Shared{stop:AtomicU8,finished:AtomicBool,dropped:AtomicU64,status:Mutex<Status>}
 #[derive(Clone)]
 pub struct Handle(Arc<Shared>);
 impl Handle{
@@ -49,18 +49,19 @@ impl Handle{
         if s.phase=="recording" && self.0.stop.load(Ordering::Acquire)!=0{s.phase="finalizing".into();}
         Ok(s)
     }
-    pub fn active(&self)->bool{self.status().map(|s|matches!(s.phase.as_str(),"recording"|"finalizing")).unwrap_or(true)}
+    pub fn active(&self)->bool{!self.0.finished.load(Ordering::Acquire)}
 }
 #[derive(Debug)]
 pub struct Exchange{
     pub fc:u8,pub address:u16,pub count:u16,pub attempted:bool,pub sent:bool,pub received:bool,
     pub outcome:Outcome,pub exception:Option<u8>,pub tx:Option<String>,pub rx:Option<String>,
     pub values:Vec<u16>,pub rtt_us:Option<u64>,pub source:&'static str,pub connected:bool,
+    pub write_unverified:bool,
 }
 enum Payload{Exchange(Exchange),Event(&'static str,Value),Operation(&'static str,Value),Marker(String)}
 struct Item{ts:String,elapsed_us:u64,payload:Payload}
 pub struct Recorder{
-    handle:Handle,tx:Option<SyncSender<Item>>,origin:Instant,session_id:u64,
+    handle:Handle,tx:Option<SyncSender<Item>>,origin:Instant,session_id:u64,recording_id:String,
 }
 impl Recorder{
     pub fn start(path:&Path,header:Header)->Result<Self,String>{Self::start_with_limit(path,header,LIMIT,QUEUE)}
@@ -76,15 +77,17 @@ impl Recorder{
         writer.flush().map_err(|e|e.to_string())?;
         let status=Status{header:header.clone(),path:path.display().to_string(),phase:"recording".into(),reason:Reason::Recording,
             bytes,records:0,dropped:0,stats:Stats::default(),recent:vec![],error:None};
-        let shared=Arc::new(Shared{stop:AtomicU8::new(0),dropped:AtomicU64::new(0),status:Mutex::new(status)});
+        let shared=Arc::new(Shared{stop:AtomicU8::new(0),finished:AtomicBool::new(false),dropped:AtomicU64::new(0),status:Mutex::new(status)});
         let (tx,rx)=mpsc::sync_channel(queue);
         let worker=shared.clone();let mode=header.mode;let session_id=header.session_id;
         std::thread::Builder::new().name("recorder-storage".into()).spawn(move||storage(writer,rx,worker,mode,session_id,bytes,limit))
             .map_err(|e|e.to_string())?;
-        Ok(Self{handle:Handle(shared),tx:Some(tx),origin:Instant::now(),session_id})
+        Ok(Self{handle:Handle(shared),tx:Some(tx),origin:Instant::now(),session_id,recording_id:header.recording_id})
     }
     pub fn handle(&self)->Handle{self.handle.clone()}
     pub fn session_id(&self)->u64{self.session_id}
+    pub fn recording_id(&self)->&str{&self.recording_id}
+    pub fn accepting(&self)->bool{self.handle.0.stop.load(Ordering::Acquire)==0&&!self.handle.0.finished.load(Ordering::Acquire)}
     fn send(&mut self,payload:Payload){
         if self.handle.0.stop.load(Ordering::Acquire)!=0{self.tx.take();return;}
         if let Some(tx)=&self.tx{
@@ -106,7 +109,7 @@ impl Recorder{
     pub fn marker(&mut self,text:String)->Result<(),String>{
         if text.trim().is_empty()||text.len()>1024{return Err("Отметка: 1–1024 байта".into());}
         if self.handle.0.stop.load(Ordering::Acquire)!=0||self.tx.is_none(){return Err("Запись не активна".into());}
-        self.send(Payload::Marker(text));Ok(())
+        self.send(Payload::Marker(text));if !self.accepting(){Err("Запись прервана; отметка не подтверждена".into())}else{Ok(())}
     }
     pub fn finish(&mut self,reason:Reason){
         let _=self.handle.0.stop.compare_exchange(0,reason as u8,Ordering::AcqRel,Ordering::Acquire);
@@ -139,9 +142,10 @@ impl Acc{
             }
         }else{
             s.errors+=1;
+            if x.write_unverified{s.write_unknown+=1;}
             match x.outcome{Outcome::Timeout=>s.timeout+=1,Outcome::CrcError=>s.crc_error+=1,Outcome::MbapError=>s.mbap_error+=1,
                 Outcome::ModbusException=>s.modbus_exception+=1,Outcome::InvalidResponse=>s.invalid_response+=1,
-                Outcome::TransportError=>s.transport_error+=1,Outcome::WriteUnknown=>s.write_unknown+=1,Outcome::Rejected=>s.rejected+=1,_=>{}}
+                Outcome::TransportError=>s.transport_error+=1,Outcome::WriteUnknown=>{},Outcome::Rejected=>s.rejected+=1,_=>{}}
         }
     }
     fn p95(&mut self){if self.n>0{let rank=(self.n.saturating_mul(95)+99)/100;let mut n=0;
@@ -163,13 +167,26 @@ impl Acc{
                     }
                 }
                 let redacted=sensitive(x.address,x.count);
-                if x.fc==6||x.outcome!=Outcome::Ok||mode==Mode::Full{
+                if x.outcome!=Outcome::Ok||mode==Mode::Full{
                     let raw=mode==Mode::Full&&!redacted;
-                    add(if x.fc==6{"operation"}else{"communication"},json!({"fc":x.fc,"address":x.address,"count":x.count,
+                    add("communication",json!({"fc":x.fc,"address":x.address,"count":x.count,
                         "outcome":x.outcome,"exception":x.exception,"attempted":x.attempted,"sent":x.sent,"received":x.received,
-                        "rtt_us":x.rtt_us,"source":x.source,"redacted":redacted,
-                        "tx_hex":if raw{x.tx.as_deref()}else{None},"rx_hex":if raw{x.rx.as_deref()}else{None},
-                        "values":if x.fc==6&&!redacted{Some(&x.values)}else{None}}));
+                        "rtt_us":x.rtt_us,"source":x.source,"redacted":redacted,"write_unverified":x.write_unverified,
+                        "tx_hex":if raw{x.tx.as_deref()}else{None},"rx_hex":if raw{x.rx.as_deref()}else{None}}));
+                }
+                if x.fc==6||(x.fc==3&&x.source=="actor"){
+                    add("operation",json!({"name":if x.fc==6{"fc06_result"}else{"fc03_result"},"fc":x.fc,"address":x.address,"count":x.count,
+                        "outcome":x.outcome,"write_unverified":x.write_unverified,"source":x.source,"redacted":redacted,
+                        "values":if !redacted&&x.outcome==Outcome::Ok{Some(&x.values)}else{None}}));
+                }
+                if x.fc==3&&x.outcome!=Outcome::Ok&&mode!=Mode::Diagnostic{
+                    for offset in 0..x.count.min(8){
+                        if let Some(address)=x.address.checked_add(offset){
+                            if !redacted&&matches!(address,0x3000..=0x3006|0x2100..=0x2103){
+                                add("telemetry",json!({"address":address,"raw":null,"value":null,"quality":"failed","outcome":x.outcome,"source":x.source}));
+                            }
+                        }
+                    }
                 }
                 if x.outcome!=Outcome::Ok{
                     if x.fc==3 && x.address<=0x0f08 && u32::from(x.address)+u32::from(x.count)>0x0f08{self.freq_mode=None;}
@@ -186,7 +203,7 @@ impl Acc{
                 if redacted{return rows;}
                 for (offset,&raw) in x.values.iter().enumerate(){
                     let Some(address)=x.address.checked_add(offset as u16)else{continue};
-                    if address==0x0f08{self.freq_mode=if raw<=1{Some(raw)}else{None};}
+                    if address==0x0f08{self.freq_mode=if raw<=1{Some(raw)}else{None};add("event",json!({"name":"frequency_mode_observed","raw":raw,"frequency_mode":self.freq_mode}));}
                     if matches!(address,0x2100..=0x2103){
                         let prev=self.previous.insert(address,raw);
                         if prev!=Some(raw){
@@ -197,13 +214,13 @@ impl Acc{
                             add("event",json!({"name":name,"address":address,"raw":raw,"previous":prev}));
                         }
                     }
-                    if address==0x3000{self.stats.sample_interval_us=self.last_frequency.map(|t|item.elapsed_us.saturating_sub(t));self.last_frequency=Some(item.elapsed_us);}
+                    if address==0x3000&&x.source=="monitor"{self.stats.sample_interval_us=self.last_frequency.map(|t|item.elapsed_us.saturating_sub(t));self.last_frequency=Some(item.elapsed_us);}
                     if mode!=Mode::Diagnostic && (matches!(address,0x3000..=0x3006|0x2100..=0x2103)){
                         let (value,unit)=match address{0x3000=>(frequency(raw,self.freq_mode),"Hz"),0x3001=>(Some(f64::from(raw)/100.0),"Hz"),
                             0x3003=>(Some(f64::from(raw)/10.0),"A"),0x3004=>(Some(f64::from(raw)/10.0),"kW"),
                             0x3002|0x3006=>(Some(f64::from(raw)),"V"),0x3005=>(Some(f64::from(raw)),"rpm"),_=>(Some(f64::from(raw)),"")};
                         add("telemetry",json!({"address":address,"raw":raw,"value":value,"unit":unit,"quality":if value.is_some(){"ok"}else{"raw_only"},
-                            "frequency_mode":if address==0x3000{self.freq_mode}else{None},"source":x.source}));
+                            "frequency_mode":if address==0x3000{self.freq_mode}else{None},"source":x.source,"rtt_us":x.rtt_us}));
                     }
                 }
             }
@@ -257,6 +274,7 @@ fn storage(mut w:BufWriter<File>,rx:mpsc::Receiver<Item>,shared:Arc<Shared>,mode
     shared.stop.store(reason as u8,Ordering::Release);
     if let Ok(mut s)=shared.status.lock(){s.phase=if error.is_some(){"failed"}else if reason==Reason::UserStop||reason==Reason::SessionChanged{"completed"}else{"interrupted"}.into();
         s.reason=reason;s.bytes=bytes;s.records=seq;s.stats=acc.stats;s.recent=acc.recent.into_iter().collect();s.error=error;}
+    shared.finished.store(true,Ordering::Release);
 }
 
 #[derive(Debug,Serialize)]
@@ -272,15 +290,23 @@ fn scan(path:&Path,mut visit:impl FnMut(Value)->Result<(),String>)->Result<(Valu
         let n=std::io::Read::take(&mut reader,(LINE+1) as u64).read_until(b'\n',&mut buf).map_err(|e|e.to_string())?;
         if n==0{break;}bytes+=n as u64;
         if bytes>LIMIT||n>LINE{return Err("Лимит записи превышен".into());}
-        if buf.last()!=Some(&b'\n'){break;}
+        if buf.last()!=Some(&b'\n'){if footer.is_some(){return Err("Данные после footer".into());}break;}
         let v:Value=serde_json::from_slice(&buf).map_err(|e|e.to_string())?;
         match v["type"].as_str(){
             Some("header") if header.is_none()&&seq==0=>{if v["schema_version"]!=1{return Err("Неизвестная версия".into());}
-                let _:Header=serde_json::from_value(v["header"].clone()).map_err(|e|e.to_string())?;header=Some(v);}
+                let h:Header=serde_json::from_value(v["header"].clone()).map_err(|e|e.to_string())?;
+                if h.model!="A650M"||!matches!(h.origin.as_str(),"physical"|"simulator")||!(1..=247).contains(&h.unit_id){return Err("Несовместимый заголовок".into());}header=Some(v);}
             Some("footer") if header.is_some()&&footer.is_none()=>{if v["records"].as_u64()!=Some(seq){return Err("Неверное число записей".into());}footer=Some(v);}
             Some("telemetry"|"communication"|"event"|"operation"|"marker") if header.is_some()&&footer.is_none()=>{
                 if v["seq"].as_u64()!=Some(seq+1)||v["session_id"]!=header.as_ref().unwrap()["header"]["session_id"]{return Err("Нарушен порядок или сеанс".into());}
                 let t=v["elapsed_us"].as_u64().ok_or("Нет времени")?;if t<elapsed{return Err("Немонотонное время".into());}elapsed=t;seq+=1;
+                let d=&v["data"];
+                if let Some(a)=d["address"].as_u64().and_then(|x|u16::try_from(x).ok()){
+                    let n=d["count"].as_u64().and_then(|x|u16::try_from(x).ok()).unwrap_or(1);
+                    if sensitive(a,n)&&["raw","value","values","tx_hex","rx_hex"].iter().any(|k|!d[*k].is_null()){
+                        return Err("Запись содержит защищённые значения".into());
+                    }
+                }
                 visit(v)?;
             }
             _=>return Err("Неверная структура записи".into())
@@ -305,8 +331,8 @@ pub fn export_csv(path:&Path,kind:&str,out:&mut impl Write)->Result<(),String>{
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn header(mode:Mode)->Header{Header{recording_id:"test".into(),session_id:1,origin:"simulator".into(),transport:"simulator".into(),endpoint:"test".into(),unit_id:1,mode,name:"test".into()}}
-    fn exchange(address:u16,values:Vec<u16>)->Exchange{Exchange{fc:3,address,count:values.len() as u16,attempted:true,sent:true,received:true,outcome:Outcome::Ok,exception:None,tx:Some("SECRET_TX".into()),rx:Some("SECRET_RX".into()),values,rtt_us:Some(12000),source:"monitor",connected:true}}
+    fn header(mode:Mode)->Header{Header{recording_id:"test".into(),session_id:1,model:"A650M".into(),origin:"simulator".into(),transport:"simulator".into(),endpoint:"test".into(),unit_id:1,mode,name:"test".into()}}
+    fn exchange(address:u16,values:Vec<u16>)->Exchange{Exchange{fc:3,address,count:values.len() as u16,attempted:true,sent:true,received:true,outcome:Outcome::Ok,exception:None,tx:Some("SECRET_TX".into()),rx:Some("SECRET_RX".into()),values,rtt_us:Some(12000),source:"monitor",connected:true,write_unverified:false}}
     fn wait(h:&Handle)->Status{let end=Instant::now()+Duration::from_secs(5);loop{let s=h.status().unwrap();if !matches!(s.phase.as_str(),"recording"|"finalizing"){return s;}assert!(Instant::now()<end);std::thread::sleep(Duration::from_millis(10));}}
     #[test]fn signed_context_modes_and_redaction(){
         let dir=tempfile::tempdir().unwrap();let p=dir.path().join("test.odrec.jsonl");
@@ -327,6 +353,20 @@ mod tests{
         let s=wait(&h);assert_eq!(s.reason,Reason::SizeLimit);assert!(s.bytes<=FOOTER+800);
         let q=dir.path().join("partial.odrec.jsonl");let mut lines=std::fs::read_to_string(&p).unwrap().lines().filter(|l|!l.contains("\"type\":\"footer\"")).collect::<Vec<_>>().join("\n");lines.push_str("\n{\"broken\"");
         std::fs::write(&q,lines).unwrap();assert!(page(&q,"all",0).unwrap().incomplete);
+    }
+    #[test]fn deterministic_queue_full_and_file_create_failure(){
+        let dir=tempfile::tempdir().unwrap();let p=dir.path().join("exists.odrec.jsonl");
+        std::fs::write(&p,b"original").unwrap();
+        assert!(Recorder::start(&p,header(Mode::Full)).is_err());assert_eq!(std::fs::read(&p).unwrap(),b"original");
+        let bad=dir.path().join("missing").join("test.odrec.jsonl");assert!(Recorder::start(&bad,header(Mode::Full)).is_err());
+        let shared=Arc::new(Shared{stop:AtomicU8::new(0),finished:AtomicBool::new(false),dropped:AtomicU64::new(0),
+            status:Mutex::new(Status{header:header(Mode::Full),path:"test".into(),phase:"recording".into(),reason:Reason::Recording,
+                bytes:0,records:0,dropped:0,stats:Stats::default(),recent:vec![],error:None})});
+        let (tx,rx)=mpsc::sync_channel(1);
+        let mut rec=Recorder{handle:Handle(shared.clone()),tx:Some(tx),origin:Instant::now(),session_id:1,recording_id:"test".into()};
+        rec.exchange(exchange(0x3000,vec![0]));rec.exchange(exchange(0x3000,vec![1]));
+        assert_eq!(Reason::from(shared.stop.load(Ordering::Acquire)),Reason::QueueFull);
+        assert_eq!(shared.dropped.load(Ordering::Acquire),1);assert!(rx.try_recv().is_ok());assert!(rx.try_recv().is_err());
     }
     #[test]fn diagnostic_has_no_telemetry_and_fault_clear_is_observed(){
         let dir=tempfile::tempdir().unwrap();let p=dir.path().join("diag.odrec.jsonl");let mut r=Recorder::start(&p,header(Mode::Diagnostic)).unwrap();let h=r.handle();

@@ -17,7 +17,12 @@ mod gui_app {
     use std::sync::{Arc, Mutex};
     use a650_core::snapshot::acquisition::{JobManager, JobStatus, PendingJobs};
     use tauri::Manager;
-    use a650_core::recorder::{self,Recorder,Header,Mode,Status,Page};
+    use a650_core::recorder::{self,Recorder,Header,Mode,Status,Page,Handle};
+    use std::sync::atomic::{AtomicBool,Ordering};
+    #[derive(Clone,Default)]
+    struct RecorderRegistry { handle:Arc<Mutex<Option<Handle>>>, starting:Arc<AtomicBool> }
+    struct StartGuard(Arc<AtomicBool>);
+    impl Drop for StartGuard{fn drop(&mut self){self.0.store(false,Ordering::Release);}}
     use a650_core::snapshot::{Snapshot, comparison::{self, Input, Report, SourceInfo}};
     use std::collections::BTreeSet;
 
@@ -275,11 +280,15 @@ mod gui_app {
     #[tauri::command]
     pub fn snapshot_release(jobs:tauri::State<'_,JobManager>,job_id:u64)->Result<(),String>{jobs.release(job_id)}
     #[tauri::command]
-    pub async fn recorder_start(window:tauri::Window,state:tauri::State<'_,SharedDriveState>,session_id:u64,
+    pub async fn recorder_start(window:tauri::Window,state:tauri::State<'_,SharedDriveState>,registry:tauri::State<'_,RecorderRegistry>,session_id:u64,
         name:String,mode:Mode,directory:Option<String>)->Result<Option<Status>,String>{
         #[cfg(windows)]{
             let owner=window.hwnd().map_err(|e|e.to_string())?.0 as isize;let drive=Arc::clone(&state.0);
+            let registry=registry.inner().clone();
+            if registry.starting.swap(true,Ordering::AcqRel){return Err("Диалог записи уже открыт".into());}
+            let guard=StartGuard(registry.starting.clone());
             tauri::async_runtime::spawn_blocking(move||{
+                let _guard=guard;
                 let header={
                     let actor=drive.lock().map_err(|e|e.to_string())?;
                     actor.require_session(session_id)?;
@@ -289,34 +298,32 @@ mod gui_app {
                         if st.ethernet_protocol==Some(EthernetProtocol::ModbusTcp){"modbus_tcp"}else{"rtu_over_tcp"}
                     }else{"serial_rtu"};
                     Header{recording_id:format!("{}-{}",chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),session_id),
-                        session_id,origin:if st.simulated{"simulator"}else{"physical"}.into(),transport:transport.into(),
+                        session_id,model:"A650M".into(),origin:if st.simulated{"simulator"}else{"physical"}.into(),transport:transport.into(),
                         endpoint:if st.simulated{"simulator".into()}else{format!("{} · {} · {}",st.port_name,st.baud_rate,st.frame_format)},unit_id:st.slave_id,mode,name}
                 };
                 let Some(path)=crate::file_dialog::choose_save(owner,"recording",directory.as_deref())?else{return Ok(None)};
                 let rec=Recorder::start(&path,header)?;let handle=rec.handle();
                 drive.lock().map_err(|e|e.to_string())?.attach_recorder(session_id,rec)?;
+                *registry.handle.lock().map_err(|e|e.to_string())?=Some(handle.clone());
                 handle.status().map(Some)
             }).await.map_err(|e|e.to_string())?
         }
-        #[cfg(not(windows))]{let _=(window,state,session_id,name,mode,directory);Err("Требуется Windows".into())}
+        #[cfg(not(windows))]{let _=(window,state,registry,session_id,name,mode,directory);Err("Требуется Windows".into())}
     }
     #[tauri::command]
-    pub async fn recorder_status(state:tauri::State<'_,SharedDriveState>)->Result<Option<Status>,String>{
-        let drive=Arc::clone(&state.0);
-        tauri::async_runtime::spawn_blocking(move||{
-            let h=drive.lock().map_err(|e|e.to_string())?.recorder_handle();
-            h.map(|h|h.status()).transpose()
-        }).await.map_err(|e|e.to_string())?
+    fn recorder_status(registry:tauri::State<'_,RecorderRegistry>)->Result<Option<Status>,String>{
+        let handle=registry.handle.lock().map_err(|e|e.to_string())?.clone();
+        handle.map(|h|h.status()).transpose()
     }
     #[tauri::command]
-    pub async fn recorder_stop(state:tauri::State<'_,SharedDriveState>)->Result<(),String>{
+    pub async fn recorder_stop(state:tauri::State<'_,SharedDriveState>,recording_id:String)->Result<(),String>{
         let drive=Arc::clone(&state.0);
-        tauri::async_runtime::spawn_blocking(move||drive.lock().map_err(|e|e.to_string())?.stop_recorder()).await.map_err(|e|e.to_string())?
+        tauri::async_runtime::spawn_blocking(move||drive.lock().map_err(|e|e.to_string())?.stop_recorder(&recording_id)).await.map_err(|e|e.to_string())?
     }
     #[tauri::command]
-    pub async fn recorder_marker(state:tauri::State<'_,SharedDriveState>,text:String)->Result<(),String>{
+    pub async fn recorder_marker(state:tauri::State<'_,SharedDriveState>,recording_id:String,text:String)->Result<(),String>{
         let drive=Arc::clone(&state.0);
-        tauri::async_runtime::spawn_blocking(move||drive.lock().map_err(|e|e.to_string())?.recorder_marker(text)).await.map_err(|e|e.to_string())?
+        tauri::async_runtime::spawn_blocking(move||drive.lock().map_err(|e|e.to_string())?.recorder_marker(&recording_id,text)).await.map_err(|e|e.to_string())?
     }
     #[tauri::command]
     pub async fn recorder_open(window:tauri::Window,directory:Option<String>)->Result<Option<String>,String>{
@@ -349,9 +356,11 @@ mod gui_app {
         tauri::Builder::default()
             .manage(SharedDriveState(Arc::new(Mutex::new(DriveSession::default()))))
             .manage(JobManager::default())
+            .manage(RecorderRegistry::default())
             .on_window_event(|window,event| {
                 if let tauri::WindowEvent::CloseRequested { api,.. }=event {
-                    let recorder_active=window.state::<SharedDriveState>().0.try_lock().map(|a|a.recorder_handle().is_some_and(|h|h.active())).unwrap_or(true);
+                    let registry=window.state::<RecorderRegistry>();
+                    let recorder_active=registry.starting.load(Ordering::Acquire)||registry.handle.lock().map(|h|h.as_ref().is_some_and(|h|h.active())).unwrap_or(true);
                     if window.state::<JobManager>().close_blocked()||recorder_active{
                         api.prevent_close();
                         #[cfg(windows)]

@@ -216,6 +216,7 @@ pub struct DriveSession {
     recorder: Option<Recorder>,
     recorder_handle: Option<Handle>,
     recorder_trace: Option<Exchange>,
+    recorder_source: &'static str,
     session_id: u64,
     next_transaction_id: u16,
     ethernet_protocol: EthernetProtocol,
@@ -312,7 +313,7 @@ impl Default for DriveSession {
             guard,
             pending_eeprom: BTreeMap::new(),
             snapshot_job: None,
-            recorder: None, recorder_handle: None, recorder_trace: None,
+            recorder: None, recorder_handle: None, recorder_trace: None, recorder_source:"actor",
             sim_regs,
             audit_log: Vec::new(),
             parameters,
@@ -433,17 +434,20 @@ impl DriveSession {
         recorder.event("recording_started",serde_json::json!({"connected":self.connected||self.simulated,"read_only":self.guard.read_only}));
         self.recorder_handle=Some(recorder.handle());self.recorder=Some(recorder);Ok(())
     }
-    pub fn stop_recorder(&mut self)->Result<(),String>{
-        if let Some(mut r)=self.recorder.take(){r.finish(Reason::UserStop);Ok(())}else{Err("Нет активной записи".into())}
+    pub fn stop_recorder(&mut self,id:&str)->Result<(),String>{
+        if self.recorder.as_ref().is_some_and(|r|r.recording_id()==id){
+            if let Some(mut r)=self.recorder.take(){r.finish(Reason::UserStop);}
+            Ok(())
+        }else{Err("Запись изменилась или завершена".into())}
     }
-    pub fn recorder_marker(&mut self,text:String)->Result<(),String>{
-        self.recorder.as_mut().ok_or("Нет активной записи")?.marker(text)
+    pub fn recorder_marker(&mut self,id:&str,text:String)->Result<(),String>{
+        self.recorder.as_mut().filter(|r|r.recording_id()==id).ok_or("Запись изменилась или завершена")?.marker(text)
     }
     pub fn recorder_event(&mut self,name:&'static str,details:serde_json::Value){if let Some(r)=&mut self.recorder{r.event(name,details);}}
     fn trace_begin(&mut self,fc:u8,address:u16,count:u16){
-        if self.recorder.is_some(){self.recorder_trace=Some(Exchange{fc,address,count,attempted:false,sent:false,received:false,
+        if self.recorder.as_ref().is_some_and(|r|r.accepting()){self.recorder_trace=Some(Exchange{fc,address,count,attempted:false,sent:false,received:false,
             outcome:Outcome::Rejected,exception:None,tx:None,rx:None,values:vec![],rtt_us:None,
-            source:if self.snapshot_job.is_some(){"snapshot"}else{"actor"},connected:self.connected||self.simulated});}
+            source:if self.snapshot_job.is_some(){"snapshot"}else{self.recorder_source},connected:self.connected||self.simulated,write_unverified:false});}
     }
     fn trace_tx(&mut self,hex:&str){if let Some(t)=&mut self.recorder_trace{t.attempted=true;t.tx=Some(hex.into());}}
     fn trace_result(&mut self,sent:bool,received:bool,rx:Option<&str>,outcome:Outcome,exception:Option<u8>,elapsed:Option<u64>){
@@ -452,6 +456,7 @@ impl DriveSession {
     fn trace_finish(&mut self,result:Option<&RegisterExchangeResultDto>){
         if let Some(mut t)=self.recorder_trace.take(){
             if let Some(r)=result{t.outcome=Outcome::Ok;t.values=r.values.clone();}
+            t.write_unverified=t.fc==6&&t.attempted&&t.outcome!=Outcome::Ok;
             t.connected=self.connected||self.simulated;
             if let Some(r)=&mut self.recorder{r.exchange(t);}
         }
@@ -496,7 +501,7 @@ impl DriveSession {
         // Only allowlisted structured fields; never archive arbitrary legacy error text/frames.
         if let Some(r)=&mut self.recorder{
             match op{
-                "write_rejected"=>r.operation("write_rejected",serde_json::json!({"address":details["address"],"reason":"guard_or_write_outcome_unverified"})),
+                "write_rejected"=>r.operation("write_rejected_or_unverified",serde_json::json!({"address":details["address"],"reason":"see_correlated_fc06_result_if_attempted"})),
                 "persist_eeprom_parameter"=>r.operation("persist_eeprom_confirmed",serde_json::json!({"parameter":details["parameter"]})),
                 "set_safety_guard"=>r.operation("safety_guard_changed",serde_json::json!({"allow_write":details["allow_write"]})),
                 "set_safety_guard_denied"=>r.operation("safety_guard_denied",serde_json::json!({})),
@@ -1155,6 +1160,11 @@ impl DriveSession {
     }
 
     pub fn poll_monitor_mode(&mut self, requested: MonitorReadMode, period_ms: u64) -> Result<DriveTelemetryDto, String> {
+        let previous=self.recorder_source;self.recorder_source="monitor";
+        let result=self.poll_monitor_inner(requested,period_ms);
+        self.recorder_source=previous;result
+    }
+    fn poll_monitor_inner(&mut self,requested:MonitorReadMode,period_ms:u64)->Result<DriveTelemetryDto,String>{
         if self.snapshot_job.is_some() || self.simulated {
             return Ok(self.telemetry_snapshot());
         }
