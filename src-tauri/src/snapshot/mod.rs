@@ -1,5 +1,6 @@
 //! Read-only A650M snapshot model.
 pub mod acquisition;
+pub mod comparison;
 use crate::catalog::{load_embedded_parameters, ParameterRecord, PARAMETERS_CSV};
 use crate::safety::persistent_setting;
 use chrono::{DateTime, Utc};
@@ -75,7 +76,8 @@ pub enum Reading {
     ExcludedSensitive,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TransferClass { ReadOnly, Restricted, ReviewRequired }
 fn classify(p: &ParameterRecord) -> TransferClass {
     if p.access != "RW" { TransferClass::ReadOnly }
@@ -201,7 +203,9 @@ impl Snapshot {
     fn validate(&self) -> Result<()> {
         if self.schema_version != "1.0" || self.model != "A650M" || self.catalog_revision != "3"
             || self.catalog_sha256 != catalog_hash() || self.snapshot_id.trim().is_empty()
-            || self.name.trim().is_empty() || self.app_version.trim().is_empty()
+            || self.name.trim().is_empty() || self.name.len()>256 || self.snapshot_id.len()>128
+            || self.firmware.as_ref().is_some_and(|s|s.len()>128) || self.app_version.trim().is_empty() || self.app_version.len()>128
+            || self.connection.endpoint.len()>1024
             || self.started_at > self.ended_at || self.connection.endpoint.trim().is_empty()
             || !(1..=247).contains(&self.connection.unit_id)
             || self.connection.session_id == 0
@@ -367,6 +371,16 @@ mod tests {
         v["model"] = "A650M".into();
         v["parameters"][0]["address"] = 65535.into();
         assert!(Snapshot::from_json(&v.to_string()).is_err());
+    }
+    #[test]
+    fn unknown_frequency_and_symmetric_size_limit() {
+        let mut b=start(&["U00"],Origin::Physical);
+        b.record_word(1,"U00.00",0xEC78,Utc::now(),1).unwrap();
+        let snap=b.finish(Completion::Cancelled,Utc::now()).unwrap();
+        assert!(matches!(snap.rows().iter().find(|r|r.code()=="U00.00").unwrap().reading(),Reading::RawOnly{raw:0xEC78,..}));
+        assert!(Snapshot::from_json(&" ".repeat(MAX_BYTES+1)).is_err());
+        let mut oversized=snap;oversized.name="x".repeat(MAX_BYTES);
+        assert!(oversized.to_json().is_err());
     }
     #[test]
     fn stale_duplicate_and_unfinished_rejected() {

@@ -4,7 +4,7 @@ use super::{Completion, Connection, Origin, ReadFailure, SnapshotBuilder, Transp
 use crate::actor::{DriveSession, EthernetProtocol};
 use chrono::Utc;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap,BTreeSet};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::time::Instant;
 
@@ -32,9 +32,12 @@ struct Job {
     status: JobStatus,
     cancel: Arc<AtomicBool>,
     result: Option<String>,
+    claimed: bool,
 }
 #[derive(Default)]
-struct Inner { next_id: u64, job: Option<Job> }
+struct Inner { next_id: u64, job: Option<Job>, retained: BTreeMap<u64,String> }
+#[derive(Debug,Serialize)]
+pub struct PendingJobs { pub current:Option<JobStatus>,pub retained:Vec<u64> }
 #[derive(Clone, Default)]
 pub struct JobManager { inner: Arc<Mutex<Inner>> }
 impl JobManager {
@@ -44,6 +47,10 @@ impl JobManager {
         if inner.job.as_ref().is_some_and(|j| j.status.phase.active()) {
             return Err("Снимок уже выполняется".into());
         }
+        if inner.job.as_ref().is_some_and(|j|j.result.is_some()&&!j.claimed) {
+            return Err("Сначала получите предыдущий снимок".into());
+        }
+        if inner.retained.len()>=24 {return Err("Сохраните или закройте несохранённые снимки".into());}
         if name.len() > 256 || firmware.as_ref().is_some_and(|s| s.len() > 128) {
             return Err("Имя снимка или версия прошивки слишком длинные".into());
         }
@@ -77,13 +84,13 @@ impl JobManager {
         inner.next_id = id;
         inner.job = Some(Job { status: JobStatus { job_id: id, session_id, phase: Phase::Acquiring,
             total: targets.len(), attempted: 0, succeeded: 0, failed: 0, current_code: None,
-            elapsed_ms: 0, completion: None, error: None }, cancel: cancel.clone(), result: None });
+            elapsed_ms: 0, completion: None, error: None }, cancel: cancel.clone(), result: None, claimed:false });
         let manager = self.clone();
         let worker_drive = drive.clone();
         let spawn = std::thread::Builder::new().name(format!("snapshot-{id}")).spawn(move || {
             let started = Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                manager.acquire(&worker_drive, session_id, id, builder, targets, &cancel, started)
+                manager.acquire(&worker_drive, session_id, id, builder, targets, &cancel, started, |_| {})
             })).unwrap_or_else(|_| Err("Snapshot worker panic".into()));
             // Release only this lease; never alter a replacement session.
             if let Ok(mut actor) = worker_drive.lock() { actor.end_snapshot(session_id, id); }
@@ -120,7 +127,8 @@ impl JobManager {
     }
     fn acquire(&self, drive: &Mutex<DriveSession>, session: u64, id: u64,
         mut builder: SnapshotBuilder, targets: Vec<(String, u16)>, cancel: &AtomicBool,
-        started: Instant) -> Result<(Completion, String), String> {
+        started: Instant, mut after_transaction: impl FnMut(usize)) -> Result<(Completion, String), String> {
+        let mut attempted=0;
         let mut completion = Completion::Completed;
         for (code, address) in targets {
             self.update(id, |s| { s.current_code = Some(code.clone()); })?;
@@ -155,6 +163,8 @@ impl JobManager {
                 if ok { s.succeeded += 1; } else { s.failed += 1; }
                 s.elapsed_ms = started.elapsed().as_millis() as u64;
             })?;
+            attempted+=1;
+            after_transaction(attempted);
             if completion != Completion::Completed { break; }
             std::thread::yield_now();
         }
@@ -174,8 +184,33 @@ impl JobManager {
     }
     pub fn result(&self, id: u64) -> Result<String, String> {
         let inner = self.inner.lock().map_err(|e| e.to_string())?;
+        if let Some(json)=inner.retained.get(&id){return Ok(json.clone());}
         let job = inner.job.as_ref().filter(|j| j.status.job_id == id).ok_or("Неизвестный Job ID")?;
         job.result.clone().ok_or_else(|| job.status.error.clone().unwrap_or("Снимок ещё не завершён".into()))
+    }
+    /// Move completed content into a recoverable in-memory workspace before
+    /// another capture can replace the job. Idempotent if an IPC reply was lost.
+    pub fn retain(&self,id:u64)->Result<(),String>{
+        let mut inner=self.inner.lock().map_err(|e|e.to_string())?;
+        if inner.retained.contains_key(&id){return Ok(());}
+        if inner.retained.len()>=24{return Err("Лимит несохранённых снимков".into());}
+        let job=inner.job.as_mut().filter(|j|j.status.job_id==id&&!j.claimed).ok_or("Неизвестный Job ID")?;
+        let content=job.result.clone().ok_or("Снимок ещё не завершён")?;
+        job.claimed=true;
+        inner.retained.insert(id,content);
+        Ok(())
+    }
+    pub fn release(&self,id:u64)->Result<(),String>{
+        self.inner.lock().map_err(|e|e.to_string())?.retained.remove(&id);
+        Ok(())
+    }
+    pub fn pending(&self)->Result<PendingJobs,String>{
+        let inner=self.inner.lock().map_err(|e|e.to_string())?;
+        Ok(PendingJobs{current:inner.job.as_ref().filter(|j|j.status.phase.active()||(j.result.is_some()&&!j.claimed)).map(|j|j.status.clone()),
+            retained:inner.retained.keys().copied().collect()})
+    }
+    pub fn close_blocked(&self)->bool{
+        self.pending().map(|p|p.current.is_some()||!p.retained.is_empty()).unwrap_or(true)
     }
 }
 
@@ -256,6 +291,28 @@ mod tests {
         assert!(actor.require_snapshot_idle().is_ok());
     }
     #[test]
+    fn deterministic_session_change_between_transactions_preserves_partial() {
+        let (drive,session)=simulator();
+        let manager=JobManager::default();let id=1;
+        let builder=SnapshotBuilder::new("test".into(),"test".into(),None,Connection{
+            origin:Origin::Simulator,transport:Transport::Simulator,endpoint:"sim".into(),unit_id:1,session_id:session},
+            ["F15".into()].into_iter().collect(),Utc::now()).unwrap();
+        let targets=builder.targets().map(|(c,a)|(c.to_owned(),a)).collect::<Vec<_>>();
+        drive.lock().unwrap().begin_snapshot(session,id).unwrap();
+        let cancel=Arc::new(AtomicBool::new(false));
+        manager.inner.lock().unwrap().job=Some(Job{status:JobStatus{job_id:id,session_id:session,phase:Phase::Acquiring,
+            total:targets.len(),attempted:0,succeeded:0,failed:0,current_code:None,elapsed_ms:0,completion:None,error:None},
+            cancel:cancel.clone(),result:None,claimed:false});
+        let before=drive.lock().unwrap().tx_count;
+        let (completion,json)=manager.acquire(&drive,session,id,builder,targets,&cancel,Instant::now(),|n|{
+            if n==1 {drive.lock().unwrap().disconnect();}
+        }).unwrap();
+        assert_eq!(completion,Completion::SessionChanged);
+        assert_eq!(drive.lock().unwrap().tx_count,before+1);
+        let s=Snapshot::from_json(&json).unwrap();assert_eq!(s.completion(),Completion::SessionChanged);
+        assert_eq!(s.rows().iter().filter(|r|matches!(r.reading(),Reading::Ok{..})).count(),1);
+    }
+    #[test]
     fn stale_job_and_session_are_rejected() {
         let (drive, session) = simulator();
         let manager = JobManager::default();
@@ -263,9 +320,16 @@ mod tests {
         assert!(manager.cancel(1).is_err());
         let id = manager.start(drive.clone(), session, "test".into(), ["F15".into()].into_iter().collect(), None).unwrap();
         let _ = wait(&manager, id);
+        assert!(manager.close_blocked());
+        assert!(manager.start(drive.clone(),session,"blocked".into(),["F15".into()].into_iter().collect(),None).is_err());
+        manager.retain(id).unwrap();manager.retain(id).unwrap();
+        assert_eq!(manager.pending().unwrap().retained,vec![id]);
         let id2 = manager.start(drive, session, "next".into(), ["F15".into()].into_iter().collect(), None).unwrap();
         assert_ne!(id, id2);
         assert!(manager.cancel(id).is_err());
         let _ = wait(&manager, id2);
+        assert!(manager.result(id).is_ok());
+        manager.retain(id2).unwrap();manager.release(id).unwrap();manager.release(id2).unwrap();
+        assert!(!manager.close_blocked());
     }
 }
