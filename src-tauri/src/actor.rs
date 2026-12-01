@@ -7,7 +7,7 @@ use crate::modbus::{
     crc16_modbus, format_hex, parse_read_body, parse_read_response, parse_write_body, parse_write_response, ReadRegistersRequest,
     WriteRegisterRequest,
 };
-use crate::safety::{persistent_setting, validate_parameter_value, AuditLogEntry, SafetyError, SafetyGuard};
+use crate::safety::{persistent_setting, validate_parameter_value, AuditLogEntry, SafetyError, SafetyGuard, SetupControlEvidence};
 use serde::{Deserialize, Serialize};
 use serialport::{ClearBuffer, DataBits, Parity, SerialPort, SerialPortType, StopBits};
 use std::collections::{BTreeMap, HashMap};
@@ -271,7 +271,7 @@ impl Default for DriveSession {
         sim_regs.insert(0x4002, 5000); // H00.02 pump start threshold
         sim_regs.insert(0x4003, 500);  // H00.03 pump stop threshold
         sim_regs.insert(0x2100, 4);    // Stopped
-        sim_regs.insert(0x2101, 0);    // Forward
+        sim_regs.insert(0x2101, 8);    // Forward, communication control in simulator
         sim_regs.insert(0x2102, 0);    // No fault
         sim_regs.insert(0x2103, 0);
         sim_regs.insert(0x3000, 0);    // U00.00 Рабочая частота (0.01 Гц)
@@ -823,6 +823,13 @@ impl DriveSession {
             Err(error) => return self.reject_write(address, value, error),
         };
 
+        // 2001H is bounded by Fmax (F01.08), not just the global catalog ceiling.
+        // This is a manual-write preflight, never an additional periodic poll.
+        if address == 0x2001 {
+            if value>60000{return self.reject_write(address,value,SafetyError::InvalidFrequencySetpoint(value).to_string());}
+            let max=match self.read_registers_ex(0x0108,1){Ok(r)=>r.values[0],Err(e)=>{self.guard.read_only=true;return self.reject_write(address,value,e);}};
+            if let Err(e)=SafetyGuard::check_drive_maximum(value,max){return self.reject_write(address,value,e.to_string());}
+        }
         // Read the state after all live bounds and immediately before FC06 in the locked session.
         let fresh_state = if self.simulated {
             self.sim_regs.get(&0x2100).copied()
@@ -842,7 +849,24 @@ impl DriveSession {
         // re-read the state after it, in the same locked session as FC06.
         let mut verified_state = fresh_state;
         let mut setup_frequency = None;
-        if address != 0x2000 && address != 0x2001 && fresh_state == Some(0) {
+        let mut setup_control = None;
+        if fresh_state==Some(0) && (address==0x2001 || address==0x2000 && matches!(value,1|2)) {
+            // State 0 is documented as setup, not a safety-ready indication.
+            // Admit only an explicit operator command with fresh stationary/no-fault
+            // evidence; start additionally requires the observed communication channel.
+            let verification = (|| -> Result<(SetupControlEvidence,u16),String> {
+                let frequency=self.read_registers_ex(0x3000,1)?.values[0];
+                let status_word=self.read_registers_ex(0x2101,1)?.values[0];
+                let fault=self.read_registers_ex(0x2102,1)?.values[0];
+                let state=self.read_registers_ex(0x2100,1)?.values[0];
+                Ok((SetupControlEvidence{frequency,status_word,fault},state))
+            })();
+            match verification {
+                Ok((e,0))=>setup_control=Some(e),
+                Ok(_)=>{self.guard.read_only=true;return self.reject_write(address,value,"2100H изменился во время проверки. Повторно подтвердите состояние ПЧ.".into());},
+                Err(e)=>{self.guard.read_only=true;return self.reject_write(address,value,e);}
+            }
+        } else if address != 0x2000 && address != 0x2001 && fresh_state == Some(0) {
             let verification = self.read_registers_ex(0x3000, 1).and_then(|frequency| {
                 self.read_registers_ex(0x2100, 1).map(|state| (frequency.values[0], state.values[0]))
             });
@@ -856,7 +880,7 @@ impl DriveSession {
             }
         }
 
-        if let Err(err) = self.guard.check_write_with_frequency(self.slave_id, address, value, verified_state, parameter.as_ref(), setup_frequency) {
+        if let Err(err) = self.guard.check_write_with_frequency(self.slave_id, address, value, verified_state, parameter.as_ref(), setup_frequency, setup_control) {
             return self.reject_write(address, value, err.to_string());
         }
 
@@ -884,7 +908,7 @@ impl DriveSession {
                 match value {
                     1 => {
                         self.sim_regs.insert(0x2100, 1);
-                        self.sim_regs.insert(0x2101, 0);
+                        self.sim_regs.insert(0x2101, 8);
                         let set_f = self.sim_regs.get(&0x3001).copied().unwrap_or(3000);
                         self.sim_regs.insert(0x3000, set_f);
                         self.sim_regs.insert(0x3002, 380);
@@ -892,7 +916,7 @@ impl DriveSession {
                     }
                     2 => {
                         self.sim_regs.insert(0x2100, 1);
-                        self.sim_regs.insert(0x2101, 0b0010);
+                        self.sim_regs.insert(0x2101, 0b1010);
                     }
                     5 | 6 => {
                         self.sim_regs.insert(0x2100, 4);

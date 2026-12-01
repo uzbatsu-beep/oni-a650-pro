@@ -49,3 +49,10 @@ test('Err18 timeout is F15.03; F15.04 is response delay', () => {
   assert.match(parameters, /^F15\.03,F15,"Коммуникационный тайм-аут/m);
   assert.match(parameters, /^F15\.04,F15,"Время задержки ответа/m);
 });
+
+test('command source is decoded independently of direction and never guessed',()=>{
+  const {commandSource}=require('../drive-diagnostics.js');
+  assert.equal(commandSource(null),null);assert.equal(commandSource(-1),null);
+  assert.equal(commandSource(0),'Пульт');assert.equal(commandSource(4),'Клеммы');
+  assert.equal(commandSource(8),'Связь');assert.equal(commandSource(10),'Связь');assert.equal(commandSource(12),'Резерв');
+});

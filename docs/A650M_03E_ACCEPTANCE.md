@@ -7,7 +7,7 @@ Basis: [EI-45–63 / SR-01–28](A650M_03_RECORDER.md). Sequential acceptance; a
 | ID | Test | Steps and acceptance | Criteria | Manual status |
 |---|---|---|---|---|
 | RE-01.01 | Windows startup, no auto-start | Launch unpacked EXE; open Diagnostics; Recorder/Events/Sessions; old fault catalogue/calculator accessible; theme and navigation unchanged. No recording until manual start. | SR-01,27 | NOT RUN |
-| RE-01.02 | Disconnected and cancelled start | Without confirmed session press Start; expect refusal. Connect simulator, choose default Telemetry, cancel Save dialog; expect no file and STOP, next start possible. | SR-01,26 | NOT RUN |
+| RE-01.02 | Disconnected and cancelled start | Without confirmed session press Start; expect refusal. Connect simulator, choose default Telemetry, cancel Save dialog; expect no file and STOP, next start possible. | SR-01,26 | PASS (оператор) |
 | RE-01.03 | Manual start and marker | Start simulator file RE01-SIM.odrec.jsonl in new folder; verify recording state, Start/mode/name locked; add marker RE01-MARKER; check Events. Do not require native TX or telemetry from JS animation alone. | SR-01,14,26 | NOT RUN |
 | RE-01.04 | Stop and native close guard | While active press window X; expect native close denial. Stop, wait for completed/user_stop and Last session enabled; open it, see header, marker and footer reason; close normally. Record any difference. | SR-01,14,20,21 | NOT RUN |
 | RE-02.01 | Three modes | Create separate Diagnostic, Telemetry and Full files. In each use identical existing native read sequence (F15.08 then U00.00, F15.03); no writes. Diagnostic: no telemetry; Telemetry: telemetry plus operation, no frame payload; Full: communication including successful FC03 and TX/RX for nonprotected addresses. Use actual native read, not JS animation. | SR-02,26 | NOT RUN |
@@ -40,3 +40,6 @@ Record per run: build, mode, transport, requested period, duration, number of fr
 
 ## Handoff and release gate
 Start RE-01, then sequentially RE-02–08. Record only explicitly reported results; unresolved data acquisition, redaction, hidden loss, wrong session or unexpected bus write block acceptance. No publication until owner approval. Initial acceptance documentation only, no runtime change.
+
+## 2026-12-01 — interruption
+RE-01.01 partially observed (screenshot: new recorder present, STOP, Telemetry default, legacy tools; dark theme and switching not confirmed); RE-01.02 operator PASS; RE-01.03/04 not completed. P1 A650M-FIX-01: explicit manual start rejected at 2100H=0, output frequency/current/voltage zero, fault 0 and write unlock over MBAP. Pause recorder acceptance until corrective PR and stand regression. No other manual status inferred.
