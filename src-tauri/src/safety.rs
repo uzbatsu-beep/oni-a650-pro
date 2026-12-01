@@ -46,14 +46,22 @@ pub enum SafetyError {
     UnsupportedDriveState(u16),
     #[error("Для записи {code} требуется останов (2100H=4) или настройка (2100H=0) с подтверждённой нулевой выходной частотой. Получено 2100H={state}.")]
     ParameterRequiresStop { code: String, address: u16, state: u16 },
-    #[error("Control command {command} is not supported for 0x2000")]
+    #[error("Команда {command} не поддерживается для 0x2000")]
     InvalidControlCommand { command: u16 },
-    #[error("Control command {command} is not permitted in drive state {state}")]
+    #[error("Команда {command} запрещена в состоянии ПЧ 2100H={state}")]
     InvalidControlState { command: u16, state: u16 },
-    #[error("Frequency setpoint raw={0} exceeds the supported 0..600.00 Hz range")]
+    #[error("Уставка частоты RAW={0} вне диапазона 0–60000 (0–600 Гц)")]
     InvalidFrequencySetpoint(u16),
-    #[error("Frequency setpoint cannot be written in drive state {0}")]
+    #[error("Запись уставки частоты запрещена в состоянии ПЧ 2100H={0}")]
     InvalidFrequencyState(u16),
+    #[error("2100H=0: требуется подтверждённая нулевая выходная частота и отсутствие аварии")]
+    SetupControlNotVerified,
+    #[error("2100H=0: канал команд не подтверждён как связь (2101H={0:#06X}); проверьте выбранный канал управления на ПЧ")]
+    SetupControlSource(u16),
+    #[error("Уставка RAW={raw} превышает текущую максимальную частоту F01.08 (RAW={max})")]
+    FrequencyAboveDriveMaximum { raw:u16,max:u16 },
+    #[error("F01.08: недостоверная максимальная частота RAW={0}")]
+    InvalidDriveMaximum(u16),
     #[error("Potentially destructive or security-sensitive parameter {0} is blocked")]
     RestrictedParameter(String),
     #[error("Parameter {code}: unsupported or unresolved {field} metadata ({value})")]
@@ -65,6 +73,10 @@ pub enum SafetyError {
     #[error("Write outcome unknown on 0x{address:04X}: timeout waiting for FC06 echo (never auto-retried; inspect drive state first)")]
     WriteOutcomeUnknown { address: u16, value: u16 },
 }
+
+/// Evidence from actual reads in the same locked session, ending in a second 2100H=0.
+#[derive(Debug,Clone,Copy)]
+pub(crate) struct SetupControlEvidence { pub frequency:u16, pub status_word:u16, pub fault:u16 }
 
 #[derive(Debug, Clone)]
 pub struct SafetyGuard {
@@ -112,12 +124,12 @@ impl SafetyGuard {
         fresh_drive_state: Option<u16>,
         parameter: Option<&ParameterRecord>,
     ) -> Result<(), SafetyError> {
-        self.check_write_with_frequency(slave, address, value, fresh_drive_state, parameter, None)
+        self.check_write_with_frequency(slave, address, value, fresh_drive_state, parameter, None, None)
     }
 
     pub(crate) fn check_write_with_frequency(
         &self, slave: u8, address: u16, value: u16, fresh_drive_state: Option<u16>,
-        parameter: Option<&ParameterRecord>, setup_frequency: Option<u16>,
+        parameter: Option<&ParameterRecord>, setup_frequency: Option<u16>, setup_control: Option<SetupControlEvidence>,
     ) -> Result<(), SafetyError> {
         self.check_address(slave, address)?;
         let state = fresh_drive_state.ok_or(SafetyError::UnknownDriveState(address))?;
@@ -131,7 +143,8 @@ impl SafetyGuard {
                     return Err(SafetyError::InvalidControlCommand { command: value });
                 }
                 let permitted = match value {
-                    1 | 2 => state == 1 || state == 4, // Run / reverse direction
+                    1 | 2 if state == 0 => { Self::verify_setup_control(setup_control,true)?; true },
+                    1 | 2 => state == 1 || state == 4, // Existing run / reverse policy
                     5 | 6 => true,                    // Stop / coast stop
                     7 => state == 4 || state == 6,     // Reset fault
                     _ => false,
@@ -141,9 +154,8 @@ impl SafetyGuard {
                 }
             }
             0x2001 => {
-                if state != 1 && state != 4 {
-                    return Err(SafetyError::InvalidFrequencyState(state));
-                }
+                if state == 0 { Self::verify_setup_control(setup_control,false)?; }
+                else if state != 1 && state != 4 { return Err(SafetyError::InvalidFrequencyState(state)); }
                 if value > 60_000 {
                     return Err(SafetyError::InvalidFrequencySetpoint(value));
                 }
@@ -166,6 +178,16 @@ impl SafetyGuard {
                 validate_parameter_value(parameter, value)?;
             }
         }
+        Ok(())
+    }
+    fn verify_setup_control(evidence:Option<SetupControlEvidence>,require_comm:bool)->Result<(),SafetyError>{
+        let e=evidence.filter(|e|e.frequency==0&&e.fault==0).ok_or(SafetyError::SetupControlNotVerified)?;
+        if require_comm && (e.status_word>>2)&3!=2{return Err(SafetyError::SetupControlSource(e.status_word));}
+        Ok(())
+    }
+    pub(crate) fn check_drive_maximum(raw:u16,max:u16)->Result<(),SafetyError>{
+        if !(2000..=60000).contains(&max){return Err(SafetyError::InvalidDriveMaximum(max));}
+        if raw>max{return Err(SafetyError::FrequencyAboveDriveMaximum{raw,max});}
         Ok(())
     }
 }
@@ -308,6 +330,32 @@ mod tests {
         assert!(matches!(guard.check_write(1, 0x2000, 7, Some(1), None), Err(SafetyError::InvalidControlState { .. })));
     }
 
+    #[test]
+    fn all_states_and_setup_control_evidence() {
+        let mut guard=SafetyGuard::default();guard.read_only=false;
+        let evidence=SetupControlEvidence{frequency:0,status_word:8,fault:0};
+        for state in 0..=6 {
+            for cmd in [1,2,3,4,5,6,7] {
+                let expected=match cmd{1|2=>matches!(state,0|1|4),5|6=>true,7=>matches!(state,4|6),_=>false};
+                assert_eq!(guard.check_write_with_frequency(1,0x2000,cmd,Some(state),None,None,Some(evidence)).is_ok(),expected,"state={state} cmd={cmd}");
+            }
+            assert_eq!(guard.check_write_with_frequency(1,0x2001,1300,Some(state),None,None,Some(evidence)).is_ok(),matches!(state,0|1|4));
+        }
+        for cmd in [1,2]{
+            assert!(guard.check_write(1,0x2000,cmd,Some(0),None).is_err());
+            for e in [SetupControlEvidence{frequency:1,..evidence},SetupControlEvidence{frequency:65535,..evidence},
+                SetupControlEvidence{fault:18,..evidence},SetupControlEvidence{status_word:0,..evidence},
+                SetupControlEvidence{status_word:4,..evidence},SetupControlEvidence{status_word:12,..evidence}]{
+                assert!(guard.check_write_with_frequency(1,0x2000,cmd,Some(0),None,None,Some(e)).is_err());
+            }
+        }
+        assert!(guard.check_write(1,0x2001,1300,Some(0),None).is_err());
+        assert!(guard.check_write_with_frequency(1,0x2001,1300,Some(0),None,None,Some(SetupControlEvidence{status_word:0,..evidence})).is_ok());
+        assert!(SafetyGuard::check_drive_maximum(5000,5000).is_ok());
+        assert!(SafetyGuard::check_drive_maximum(5001,5000).is_err());
+        assert!(SafetyGuard::check_drive_maximum(100,0).is_err());
+        assert!(SafetyGuard::check_drive_maximum(100,65535).is_err());
+    }
     #[test]
     fn frequency_setpoint_has_raw_bounds() {
         let mut guard = SafetyGuard::default();

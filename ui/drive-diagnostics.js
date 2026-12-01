@@ -3,6 +3,11 @@ function outputDirection(statusWord) {
   return (statusWord >> 1) & 1;
 }
 
+function commandSource(statusWord) {
+  if (!Number.isInteger(statusWord) || statusWord < 0 || statusWord > 65535) return null;
+  return ['Пульт', 'Клеммы', 'Связь', 'Резерв'][(statusWord >> 2) & 3];
+}
+
 function describeFault(stateCode, faultCode, catalog) {
   if (Number.isInteger(faultCode) && faultCode > 0) {
     const key = 'Err' + String(faultCode).padStart(2, '0');
@@ -22,4 +27,4 @@ function describeFault(stateCode, faultCode, catalog) {
   return { active: false, color: 'text-muted', label: 'Нет данных', detail: 'Нет актуального значения 2102H.' };
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { outputDirection, describeFault };
+if (typeof module !== 'undefined' && module.exports) module.exports = { outputDirection, commandSource, describeFault };

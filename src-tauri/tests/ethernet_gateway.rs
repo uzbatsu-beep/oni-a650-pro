@@ -48,7 +48,7 @@ fn transparent_gateway_preserves_rtu_frames_and_checks_state_before_writing() {
 }
 
 #[test]
-fn setup_mode_uses_measured_zero_only_for_parameter_writes() {
+fn setup_mode_requires_fresh_evidence_for_parameters_and_control() {
     let mut drive = DriveSession::default();
     drive.connect_or_configure(true, String::new(), 9600, "8N2".into(), 1, 400).unwrap();
     drive.guard.read_only = false;
@@ -59,7 +59,35 @@ fn setup_mode_uses_measured_zero_only_for_parameter_writes() {
     }
     drive.sim_regs.insert(0x3000, 0);
     drive.write_register_safe_ex(0x301, 1, None).unwrap();
-    for (address, value) in [(0x2000, 1), (0x2001, 3000), (0x4, 1), (0x14, 1), (0x8301, 1)] {
+    for (address, value) in [(0x4, 1), (0x14, 1), (0x8301, 1)] {
         assert!(drive.write_register_safe_ex(address, value, None).is_err());
     }
+}
+
+#[test]
+fn simulator_state_zero_control_and_frequency_without_bypassing_guards(){
+    let mut drive=DriveSession::default();
+    drive.connect_or_configure(true,String::new(),9600,"8N2".into(),1,400).unwrap();
+    drive.guard.read_only=false;
+    drive.sim_regs.insert(0x2100,0);
+    drive.sim_regs.insert(0x3000,0);
+    drive.sim_regs.insert(0x2101,0);
+    assert!(drive.write_register_safe_ex(0x2000,1,None).is_err());
+    drive.sim_regs.insert(0x2101,8);
+    drive.sim_regs.insert(0x2102,18);
+    assert!(drive.write_register_safe_ex(0x2000,1,None).is_err());
+    assert!(drive.write_register_safe_ex(0x2001,1300,None).is_err());
+    drive.sim_regs.insert(0x2102,0);
+    for raw in [1,65535] {
+        drive.sim_regs.insert(0x3000,raw);
+        assert!(drive.write_register_safe_ex(0x2000,1,None).is_err());
+        assert!(drive.write_register_safe_ex(0x2001,1300,None).is_err());
+    }
+    drive.sim_regs.insert(0x3000,0);
+    assert!(drive.write_register_safe_ex(0x2001,5001,None).is_err());
+    drive.write_register_safe_ex(0x2001,1300,None).unwrap();
+    drive.write_register_safe_ex(0x2000,1,None).unwrap();
+    assert_eq!(drive.sim_regs[&0x2100],1);
+    drive.write_register_safe_ex(0x2000,5,None).unwrap();
+    assert_eq!(drive.sim_regs[&0x2100],4);
 }
