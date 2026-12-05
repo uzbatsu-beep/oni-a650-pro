@@ -6,7 +6,7 @@ Basis: [EI-45–63 / SR-01–28](A650M_03_RECORDER.md). Sequential acceptance; a
 
 | ID | Test | Steps and acceptance | Criteria | Manual status |
 |---|---|---|---|---|
-| RE-01.01 | Windows startup, no auto-start | Launch unpacked EXE; open Diagnostics; Recorder/Events/Sessions; old fault catalogue/calculator accessible; theme and navigation unchanged. No recording until manual start. | SR-01,27 | NOT RUN |
+| RE-01.01 | Windows startup, no auto-start | Launch unpacked EXE; open Diagnostics; Recorder/Events/Sessions; old fault catalogue/calculator accessible; theme and navigation unchanged. No recording until manual start. | SR-01,27 | PARTIAL (screenshot) |
 | RE-01.02 | Disconnected and cancelled start | Without confirmed session press Start; expect refusal. Connect simulator, choose default Telemetry, cancel Save dialog; expect no file and STOP, next start possible. | SR-01,26 | PASS (оператор) |
 | RE-01.03 | Manual start and marker | Start simulator file RE01-SIM.odrec.jsonl in new folder; verify recording state, Start/mode/name locked; add marker RE01-MARKER; check Events. Do not require native TX or telemetry from JS animation alone. | SR-01,14,26 | NOT RUN |
 | RE-01.04 | Stop and native close guard | While active press window X; expect native close denial. Stop, wait for completed/user_stop and Last session enabled; open it, see header, marker and footer reason; close normally. Record any difference. | SR-01,14,20,21 | NOT RUN |
@@ -43,3 +43,6 @@ Start RE-01, then sequentially RE-02–08. Record only explicitly reported resul
 
 ## 2026-12-01 — interruption
 RE-01.01 partially observed (screenshot: new recorder present, STOP, Telemetry default, legacy tools; dark theme and switching not confirmed); RE-01.02 operator PASS; RE-01.03/04 not completed. P1 A650M-FIX-01: explicit manual start rejected at 2100H=0, output frequency/current/voltage zero, fault 0 and write unlock over MBAP. Pause recorder acceptance until corrective PR and stand regression. No other manual status inferred.
+
+## 2026-12-05 checkpoint
+PR #30 merged; main CI 46636922685 PASS. Control hardware gate remains open (A650M_FIX01_ACCEPTANCE.md). Resume RE-01.03 after gate; reconfirm RE-01.01 remaining checks. No new recorder manual results. Initial build/CI statements above are historical.
